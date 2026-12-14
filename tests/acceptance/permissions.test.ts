@@ -14,14 +14,14 @@ function refusal(permissions: string[]): string {
 
 describe('assertReadOnly', () => {
   it('accepts a login with only read permissions', () => {
-    expect(() =>
+    expect(() => {
       assertReadOnly(
         ['CONNECT SQL', 'VIEW ANY DATABASE', 'CONNECT', 'SELECT', 'SHOWPLAN', 'VIEW DEFINITION'],
         {
           allowWrite: false,
         },
-      ),
-    ).not.toThrow();
+      );
+    }).not.toThrow();
   });
 
   it.each([
@@ -48,13 +48,15 @@ describe('assertReadOnly', () => {
   });
 
   it('is case-insensitive and ignores duplicates', () => {
-    expect(() =>
-      assertReadOnly(['select', 'SELECT', 'connect'], { allowWrite: false }),
-    ).not.toThrow();
+    expect(() => {
+      assertReadOnly(['select', 'SELECT', 'connect'], { allowWrite: false });
+    }).not.toThrow();
     expect(refusal(['select', 'insert'])).toMatch(/insert/i);
   });
 
   it('allows write permissions only with the explicit override', () => {
-    expect(() => assertReadOnly(['SELECT', 'INSERT'], { allowWrite: true })).not.toThrow();
+    expect(() => {
+      assertReadOnly(['SELECT', 'INSERT'], { allowWrite: true });
+    }).not.toThrow();
   });
 });

@@ -14,6 +14,7 @@ const port = Number(process.env.LC_MSSQL_PORT ?? 14330);
 const saPassword = process.env.LC_MSSQL_SA_PASSWORD ?? '';
 const readerPassword = `Rd-${randomBytes(12).toString('hex')}-1a`;
 const writerPassword = `Wr-${randomBytes(12).toString('hex')}-1a`;
+const sideDoorPassword = `Sd-${randomBytes(12).toString('hex')}-1a`;
 
 const connectionString = (user: string, password: string) =>
   `Server=127.0.0.1,${String(port)};Database=AdventureWorksLT;User Id=${user};Password=${password};Encrypt=true;TrustServerCertificate=true`;
@@ -33,7 +34,7 @@ const config = parseConfig({
 let admin: mssql.ConnectionPool;
 
 async function dropLogins(): Promise<void> {
-  for (const name of ['lc_reader_1a', 'lc_writer_1a']) {
+  for (const name of ['lc_reader_1a', 'lc_writer_1a', 'lc_sidedoor_1a']) {
     await admin.query(
       `IF USER_ID('${name}') IS NOT NULL DROP USER [${name}];
        IF SUSER_ID('${name}') IS NOT NULL DROP LOGIN [${name}];`,
@@ -53,6 +54,11 @@ beforeAll(async () => {
     CREATE USER lc_writer_1a FOR LOGIN lc_writer_1a;
     GRANT SELECT ON SCHEMA::SalesLT TO lc_writer_1a;
     GRANT INSERT ON SalesLT.Customer TO lc_writer_1a;
+    CREATE LOGIN lc_sidedoor_1a WITH PASSWORD = '${sideDoorPassword}', CHECK_POLICY = OFF;
+    CREATE USER lc_sidedoor_1a FOR LOGIN lc_sidedoor_1a;
+    GRANT SELECT ON SCHEMA::SalesLT TO lc_sidedoor_1a;
+    GRANT UPDATE ON SalesLT.Address TO lc_sidedoor_1a;
+    GRANT EXECUTE ON dbo.uspLogError TO lc_sidedoor_1a;
   `);
 });
 
@@ -124,6 +130,15 @@ describe('startup against SQL Server', () => {
       writerPassword,
     );
     expect(message).toContain('INSERT');
+  });
+
+  it('refuses a login that can write to a table or run a procedure outside the exposed tables', async () => {
+    const message = await startupError(
+      { LC_TEST_DB_URL: connectionString('lc_sidedoor_1a', sideDoorPassword) },
+      sideDoorPassword,
+    );
+    expect(message).toContain('UPDATE');
+    expect(message).toContain('EXECUTE');
   });
 
   it('refuses the sa login', async () => {
