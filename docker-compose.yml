@@ -1,0 +1,83 @@
+# Local and CI test databases loaded with the public sample data.
+# Run `npm run samples:fetch` first, then `npm run db:up`.
+# Ports bind to 127.0.0.1 only.
+name: legacy-connect
+
+x-mssql-image: &mssql-image mcr.microsoft.com/mssql/server:2022-latest
+
+services:
+  mssql:
+    image: *mssql-image
+    environment:
+      ACCEPT_EULA: 'Y'
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${LC_MSSQL_SA_PASSWORD:?Set LC_MSSQL_SA_PASSWORD (see .env.example)}
+    ports:
+      - '127.0.0.1:1433:1433'
+    volumes:
+      - ./.samples/mssql:/samples:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b -Q "SELECT 1" -o /dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
+  # One-shot restore job, run by `npm run db:up` once mssql is healthy.
+  mssql-init:
+    image: *mssql-image
+    profiles: [init]
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      SQLCMDPASSWORD: ${LC_MSSQL_SA_PASSWORD:?Set LC_MSSQL_SA_PASSWORD (see .env.example)}
+    volumes:
+      - ./docker/mssql:/scripts:ro
+    entrypoint:
+      - /opt/mssql-tools18/bin/sqlcmd
+      - -C
+      - -S
+      - mssql
+      - -U
+      - sa
+      - -b
+      - -i
+      - /scripts/restore-adventureworks.sql
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${LC_MYSQL_ROOT_PASSWORD:?Set LC_MYSQL_ROOT_PASSWORD (see .env.example)}
+    ports:
+      - '127.0.0.1:3306:3306'
+    volumes:
+      - ./.samples/mysql:/docker-entrypoint-initdb.d:ro
+    # TCP to 127.0.0.1 only answers after the init scripts finish and the real server starts.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysql -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" -e "SELECT 1 FROM sakila.actor LIMIT 1"
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_ROOT_PASSWORD: ${LC_MYSQL_ROOT_PASSWORD:?Set LC_MYSQL_ROOT_PASSWORD (see .env.example)}
+    ports:
+      - '127.0.0.1:3307:3306'
+    volumes:
+      - ./.samples/mariadb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mariadb -h 127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e "SELECT 1 FROM sakila.actor LIMIT 1"
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s

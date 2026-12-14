@@ -1,0 +1,14 @@
+{
+  "adventureworksLT": {
+    "url": "https://github.com/Microsoft/sql-server-samples/releases/download/adventureworks/AdventureWorksLT2022.bak",
+    "file": "AdventureWorksLT2022.bak",
+    "sha256": "7e1ae09a08ee0342781bacfba9da79e91b67991aabcd1a42454a3b64eb60d626",
+    "license": "MIT"
+  },
+  "sakila": {
+    "url": "https://downloads.mysql.com/docs/sakila-db.tar.gz",
+    "file": "sakila-db.tar.gz",
+    "sha256": "7e4ca26ed9ee0986e01a529a6010ac302db82d4dab12adf8d9e8a267ca1f67cd",
+    "license": "BSD"
+  }
+}
