@@ -7,16 +7,23 @@ if (existsSync('.env')) process.loadEnvFile('.env');
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: 'unit', include: ['test/unit/**/*.test.ts'] } },
+      // Acceptance tests that need the sample databases are named *.int.test.ts.
+      {
+        test: {
+          name: 'unit',
+          include: ['tests/unit/**/*.test.ts', 'tests/acceptance/**/*.test.ts'],
+          exclude: ['**/*.int.test.ts'],
+        },
+      },
       {
         test: {
           name: 'integration',
-          include: ['test/integration/**/*.test.ts'],
+          include: ['tests/integration/**/*.test.ts', 'tests/acceptance/**/*.int.test.ts'],
           testTimeout: 60_000,
           hookTimeout: 60_000,
         },
       },
-      { test: { name: 'redteam', include: ['test/redteam/**/*.test.ts'] } },
+      { test: { name: 'redteam', include: ['tests/redteam/**/*.test.ts'] } },
     ],
   },
 });
