@@ -13,10 +13,6 @@ export class WritePermissionError extends Error {
   }
 }
 
-/**
- * Allowlist check: any permission that is not a known read-only grant is treated
- * as a write risk. Unknown permissions fail closed.
- */
 export function assertReadOnly(permissions: string[], options: { allowWrite: boolean }): void {
   if (options.allowWrite) return;
 

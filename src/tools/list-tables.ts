@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Catalog } from '../schema/types.js';
+import { toolTextResult } from './result.js';
 
 const outputSchema = {
   tables: z.array(
@@ -24,22 +25,17 @@ export function registerListTables(server: McpServer, catalog: Catalog): void {
     },
     () => {
       const tables = catalog.tables.map((t) => {
-        const row: {
-          name: string;
-          description?: string;
-          approxRowCount: number | null;
-        } = {
+        const row: { name: string; description?: string; approxRowCount: number | null } = {
           name: t.name,
           approxRowCount: t.approxRowCount,
         };
         if (t.description) row.description = t.description;
         return row;
       });
-      const summary = `Available tables (${String(tables.length)}): ${tables.map((t) => t.name).join(', ')}`;
-      return {
-        content: [{ type: 'text' as const, text: summary }],
-        structuredContent: { tables },
-      };
+      return toolTextResult(
+        `Available tables (${String(tables.length)}): ${tables.map((t) => t.name).join(', ')}`,
+        { tables },
+      );
     },
   );
 }

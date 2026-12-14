@@ -36,7 +36,6 @@ function parseArgs(argv: string[]): { configPath: string; allowWrite: boolean } 
   return { configPath, allowWrite };
 }
 
-// stdout carries the MCP protocol, so all diagnostics go to stderr.
 async function main(): Promise<void> {
   const { configPath, allowWrite } = parseArgs(process.argv.slice(2));
   const config = loadConfig(configPath);

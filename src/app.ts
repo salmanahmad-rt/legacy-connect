@@ -10,11 +10,6 @@ export interface App {
   close(): Promise<void>;
 }
 
-/**
- * Resolves the connection string, connects, checks permissions, introspects
- * the exposed tables, and builds the MCP server. On failure the pool is closed
- * and the error is rethrown without leaking secrets.
- */
 export async function createApp(options: {
   config: Config;
   env: Record<string, string | undefined>;
@@ -25,9 +20,8 @@ export async function createApp(options: {
 
   try {
     pool = await connectSqlServer(connectionString);
+    assertReadOnly(await pool.permissions(), { allowWrite: options.allowWrite });
     const exposedTables = options.config.expose.map((e) => e.table);
-    const permissions = await pool.permissions(exposedTables);
-    assertReadOnly(permissions, { allowWrite: options.allowWrite });
     const schema = await pool.introspect(exposedTables);
     const server = createServer({ config: options.config, schema });
     const active = pool;
@@ -42,7 +36,7 @@ export async function createApp(options: {
       try {
         await pool.close();
       } catch {
-        // Ignore close errors while surfacing the original failure.
+        // Keep the original failure; ignore close errors.
       }
     }
     throw error;

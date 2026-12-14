@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Catalog } from '../schema/types.js';
+import { toolTextResult } from './result.js';
 
 const MAX_MATCHES = 50;
 
@@ -76,23 +77,17 @@ export function registerSearchSchema(server: McpServer, catalog: Catalog): void 
 
       const truncated = matches.length > MAX_MATCHES;
       const sliced = matches.slice(0, MAX_MATCHES).map((m) => {
-        const out: Match = {
-          kind: m.kind,
-          table: m.table,
-          matchedOn: m.matchedOn,
-        };
+        const out: Match = { kind: m.kind, table: m.table, matchedOn: m.matchedOn };
         if (m.column !== undefined) out.column = m.column;
         return out;
       });
 
-      const summary = truncated
-        ? `Found ${String(sliced.length)} matches (truncated)`
-        : `Found ${String(sliced.length)} matches`;
-
-      return {
-        content: [{ type: 'text' as const, text: summary }],
-        structuredContent: { matches: sliced, truncated },
-      };
+      return toolTextResult(
+        truncated
+          ? `Found ${String(sliced.length)} matches (truncated)`
+          : `Found ${String(sliced.length)} matches`,
+        { matches: sliced, truncated },
+      );
     },
   );
 }

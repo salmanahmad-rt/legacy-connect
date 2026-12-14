@@ -61,7 +61,7 @@ CREATE USER lc_reader FOR LOGIN lc_reader;
 GRANT SELECT ON SCHEMA::SalesLT TO lc_reader;
 ```
 
-Put a connection string for that login in `LC_DB_URL`. At startup the server calls `fn_my_permissions` and refuses to start if the login can write, unless you pass `--i-understand-write-risk`.
+Put a connection string for that login in `LC_DB_URL` (use `TrustServerCertificate=true` only for the local test container). At startup the server calls `fn_my_permissions` and refuses to start if the login can write, unless you pass `--i-understand-write-risk`.
 
 ## Development
 

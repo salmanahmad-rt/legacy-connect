@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { findCatalogTable } from '../schema/catalog.js';
 import type { Catalog } from '../schema/types.js';
+import { toolTextResult } from './result.js';
 
 const inputSchema = {
   table: z.string().min(1).describe('Schema-qualified table name, for example SalesLT.Customer'),
@@ -31,10 +32,6 @@ const outputSchema = {
   ),
 };
 
-function unavailableMessage(table: string): string {
-  return `Table \`${table}\` is not available. Check the name against the list of available tables.`;
-}
-
 export function registerDescribeTable(server: McpServer, catalog: Catalog): void {
   server.registerTool(
     'describe_table',
@@ -51,7 +48,12 @@ export function registerDescribeTable(server: McpServer, catalog: Catalog): void
       if (!table) {
         return {
           isError: true,
-          content: [{ type: 'text' as const, text: unavailableMessage(args.table) }],
+          content: [
+            {
+              type: 'text' as const,
+              text: `Table \`${args.table}\` is not available. Check the name against the list of available tables.`,
+            },
+          ],
         };
       }
 
@@ -88,11 +90,10 @@ export function registerDescribeTable(server: McpServer, catalog: Catalog): void
       };
       if (table.description) structuredContent.description = table.description;
 
-      const summary = `${table.name}: ${String(columns.length)} columns, ${String(table.relationships.length)} relationships`;
-      return {
-        content: [{ type: 'text' as const, text: summary }],
+      return toolTextResult(
+        `${table.name}: ${String(columns.length)} columns, ${String(table.relationships.length)} relationships`,
         structuredContent,
-      };
+      );
     },
   );
 }

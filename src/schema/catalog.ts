@@ -46,7 +46,6 @@ function resolveVisibleColumns(
     }
   }
 
-  // Fail closed: every hide and mask name must exist on the table.
   for (const hideName of entry.hide ?? []) {
     if (!findColumn(dbTable, hideName)) {
       throw new ConfigError(
@@ -76,7 +75,6 @@ function resolveVisibleColumns(
       }
       selected.push(col);
     }
-    // Keep database order among the listed columns.
     const order = new Map(dbTable.columns.map((c, i) => [c.name.toLowerCase(), i]));
     selected.sort(
       (a, b) => (order.get(a.name.toLowerCase()) ?? 0) - (order.get(b.name.toLowerCase()) ?? 0),
@@ -102,11 +100,6 @@ function resolveVisibleColumns(
   return { columns, masks, hidden };
 }
 
-/**
- * Builds the exposed catalog from config and introspected schema.
- * Fail-closed: missing tables/columns, hide/mask typos, and glossary on
- * hidden columns all throw ConfigError naming the item.
- */
 export function buildCatalog(config: Config, schema: DbSchema): Catalog {
   const byLower = new Map<string, { table: CatalogTable; visible: Set<string>; db: DbTable }>();
 
@@ -123,7 +116,6 @@ export function buildCatalog(config: Config, schema: DbSchema): Catalog {
     const { columns, masks, hidden } = resolveVisibleColumns(config, dbTable, i);
     const visible = new Set(columns.map((c) => c.name.toLowerCase()));
 
-    // Mask or glossary on a hidden column is an error.
     for (const maskName of masks.keys()) {
       if (hidden.has(maskName) || !visible.has(maskName)) {
         const original =
@@ -151,7 +143,6 @@ export function buildCatalog(config: Config, schema: DbSchema): Catalog {
     });
   }
 
-  // Glossary keys that name columns must be visible (covers * + hide).
   for (const key of Object.keys(config.glossary)) {
     const parts = key.split('.');
     if (parts.length !== 3) continue;
@@ -168,7 +159,6 @@ export function buildCatalog(config: Config, schema: DbSchema): Catalog {
     }
   }
 
-  // Relationships: both tables exposed and all columns on both sides visible.
   for (const { table, visible, db } of byLower.values()) {
     const relationships: CatalogRelationship[] = [];
 
