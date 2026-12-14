@@ -36,7 +36,10 @@ async function fetchVerified(sample: Sample): Promise<string> {
     return path;
   }
   console.error(`fetch   ${sample.url}`);
-  const response = await fetch(sample.url);
+  // Some download hosts refuse requests without a User-Agent.
+  const response = await fetch(sample.url, {
+    headers: { 'User-Agent': 'legacy-connect-samples-fetch' },
+  });
   if (!response.ok) {
     throw new Error(`Download of ${sample.url} failed: HTTP ${String(response.status)}`);
   }
