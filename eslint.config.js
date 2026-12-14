@@ -17,4 +17,12 @@ export default tseslint.config(
       'no-console': ['error', { allow: ['error'] }],
     },
   },
+  // Protected acceptance tests use `expect(() => assertX(...)).not.toThrow()`;
+  // they cannot be edited by the implementer.
+  {
+    files: ['tests/acceptance/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-confusing-void-expression': 'off',
+    },
+  },
 );

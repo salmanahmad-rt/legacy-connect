@@ -2,7 +2,7 @@
 
 Legacy Connect is an MCP server that gives Claude read-only access to existing SQL Server and MySQL/MariaDB databases. You run it on your own infrastructure, next to the database, and you decide exactly which tables and columns Claude can see.
 
-> **Status: pre-release.** The project foundation is in place: the server starts and lists no tools yet. Database access arrives in the next releases. Don't use it against production data yet.
+> **Status: pre-release.** Phase 1a is in place: validated config, a SQL Server adapter, a startup permission check, and the schema tools (`list_tables`, `describe_table`, `search_schema`). Query execution arrives in the next releases. Don't use it against production data yet.
 
 ## What it will do
 
@@ -24,31 +24,70 @@ Each layer holds even if the one above it fails:
 5. **Execution limits.** Statement timeout, row cap, response size cap and a small connection pool.
 6. **Audit log.** One JSON line per call with the SQL, parameters, counts, timing and outcome. Row values are never logged.
 
+## Configuration
+
+Point the CLI at a YAML file:
+
+```sh
+legacy-connect --config examples/adventureworks.yaml
+```
+
+Top-level keys: `database`, `limits` (optional), `expose`, and `glossary`. The connection string comes from an environment variable named in `database.connectionStringEnv` (never from the YAML file).
+
+```yaml
+database:
+  engine: sqlserver
+  connectionStringEnv: LC_DB_URL
+expose:
+  - table: SalesLT.Customer
+    columns: [CustomerID, FirstName, EmailAddress, Phone]
+    mask: { EmailAddress: email, Phone: last4 }
+  - table: SalesLT.SalesOrderHeader
+    columns: '*'
+    hide: [CreditCardApprovalCode]
+glossary:
+  SalesLT.SalesOrderHeader: One row per customer order.
+```
+
+See `examples/adventureworks.yaml` for a fuller sample.
+
+## SELECT-only SQL Server login
+
+Create a login that can only read the schemas you expose:
+
+```sql
+CREATE LOGIN lc_reader WITH PASSWORD = 'choose-a-strong-password';
+CREATE USER lc_reader FOR LOGIN lc_reader;
+GRANT SELECT ON SCHEMA::SalesLT TO lc_reader;
+```
+
+Put a connection string for that login in `LC_DB_URL`. At startup the server calls `fn_my_permissions` and refuses to start if the login can write, unless you pass `--i-understand-write-risk`.
+
 ## Development
 
 Requirements: Node.js 22+, and Docker for the integration tests.
 
 ```sh
 npm install
-npm run check          # lint, typecheck, unit tests
-npm run dev            # run the server over stdio
+cp .env.example .env   # then set passwords and LC_DB_URL
+npm run check          # lint, typecheck, unit + acceptance tests
+npm run dev            # stdio server with examples/adventureworks.yaml
 ```
 
 Integration tests run against SQL Server 2022 (AdventureWorksLT), MySQL 8.4 and MariaDB 11.4 (Sakila) in Docker:
 
 ```sh
-cp .env.example .env   # then set your own passwords
 npm run samples:fetch  # downloads the sample databases and verifies their checksums
 npm run db:up
 npm run test:int
 npm run db:down
 ```
 
-To try the server in the MCP Inspector:
+To try the server in the MCP Inspector (needs `LC_DB_URL` and a SELECT-only login):
 
 ```sh
 npm run build
-npx @modelcontextprotocol/inspector node dist/cli.js
+npx @modelcontextprotocol/inspector --cli node dist/cli.js --config examples/adventureworks.yaml --method tools/list
 ```
 
 ## License

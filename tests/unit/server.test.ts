@@ -2,7 +2,67 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import pkg from '../../package.json' with { type: 'json' };
+import { parseConfig } from '../../src/config.js';
+import type { DbSchema } from '../../src/schema/types.js';
 import { createServer } from '../../src/server.js';
+
+const fixtureConfig = parseConfig({
+  database: { engine: 'sqlserver', connectionStringEnv: 'LC_DB_URL' },
+  expose: [
+    {
+      table: 'SalesLT.Customer',
+      columns: ['CustomerID', 'FirstName', 'CompanyName', 'EmailAddress', 'Phone'],
+      mask: { EmailAddress: 'email', Phone: 'last4' },
+    },
+    {
+      table: 'SalesLT.SalesOrderHeader',
+      columns: '*',
+      hide: ['CreditCardApprovalCode'],
+    },
+  ],
+  glossary: {
+    'SalesLT.SalesOrderHeader': 'One row per customer order.',
+  },
+});
+
+const fixtureSchema: DbSchema = {
+  tables: [
+    {
+      schema: 'SalesLT',
+      name: 'Customer',
+      approxRowCount: 847,
+      primaryKey: ['CustomerID'],
+      columns: [
+        { name: 'CustomerID', dataType: 'int', nullable: false },
+        { name: 'FirstName', dataType: 'nvarchar(50)', nullable: false },
+        { name: 'CompanyName', dataType: 'nvarchar(128)', nullable: true },
+        { name: 'EmailAddress', dataType: 'nvarchar(50)', nullable: true },
+        { name: 'Phone', dataType: 'nvarchar(25)', nullable: true },
+        { name: 'PasswordHash', dataType: 'varchar(128)', nullable: false },
+      ],
+      foreignKeys: [],
+    },
+    {
+      schema: 'SalesLT',
+      name: 'SalesOrderHeader',
+      approxRowCount: 32,
+      primaryKey: ['SalesOrderID'],
+      columns: [
+        { name: 'SalesOrderID', dataType: 'int', nullable: false },
+        { name: 'CustomerID', dataType: 'int', nullable: false },
+        { name: 'CreditCardApprovalCode', dataType: 'varchar(15)', nullable: true },
+      ],
+      foreignKeys: [
+        {
+          name: 'FK_SalesOrderHeader_Customer',
+          columns: ['CustomerID'],
+          referencedTable: 'SalesLT.Customer',
+          referencedColumns: ['CustomerID'],
+        },
+      ],
+    },
+  ],
+};
 
 describe('createServer', () => {
   let client: Client | undefined;
@@ -13,7 +73,7 @@ describe('createServer', () => {
   });
 
   async function connect(): Promise<Client> {
-    const server = createServer();
+    const server = createServer({ config: fixtureConfig, schema: fixtureSchema });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name: 'test-client', version: '0.0.0' });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -30,9 +90,13 @@ describe('createServer', () => {
     expect(c.getServerCapabilities()?.tools).toBeDefined();
   });
 
-  it('lists zero tools', async () => {
+  it('lists the three schema tools', async () => {
     const c = await connect();
     const { tools } = await c.listTools();
-    expect(tools).toEqual([]);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'describe_table',
+      'list_tables',
+      'search_schema',
+    ]);
   });
 });
