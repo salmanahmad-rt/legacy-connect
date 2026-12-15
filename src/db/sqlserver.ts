@@ -1,10 +1,143 @@
 import mssql from 'mssql';
+import {
+  QueryTimeoutError,
+  type QueryExecutor,
+  type QueryLimits,
+  type QueryRows,
+} from '../query/executor.js';
 import type { DbColumn, DbDatabase, DbForeignKey, DbSchema, DbTable } from '../schema/types.js';
 
 export interface SqlServerPool {
   permissions(): Promise<string[]>;
   introspect(tables: string[]): Promise<DbSchema>;
+  execute: QueryExecutor;
   close(): Promise<void>;
+}
+
+function isDriverTimeout(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'ETIMEOUT'
+  );
+}
+
+function isCancelError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'ECANCEL'
+  );
+}
+
+function columnNamesFromRecordset(meta: unknown): string[] {
+  if (Array.isArray(meta)) {
+    return meta.map((col) => {
+      if (col && typeof col === 'object' && 'name' in col) {
+        return String((col as { name: unknown }).name);
+      }
+      return '';
+    });
+  }
+  if (meta && typeof meta === 'object') {
+    return Object.keys(meta);
+  }
+  return [];
+}
+
+function rowAsArray(row: unknown): unknown[] {
+  if (Array.isArray(row)) return row;
+  if (row && typeof row === 'object') return Object.values(row);
+  return [];
+}
+
+function executeOnPool(pool: mssql.ConnectionPool): QueryExecutor {
+  return (sql, limits) => streamQuery(pool, sql, limits);
+}
+
+interface PoolWithRequestOptions {
+  request(conf?: { requestTimeout?: number }): mssql.Request;
+}
+
+function streamQuery(
+  pool: mssql.ConnectionPool,
+  sql: string,
+  limits: QueryLimits,
+): Promise<QueryRows> {
+  return new Promise((resolve, reject) => {
+    // @types/mssql omits the per-request options overload; the driver supports it.
+    const request = (pool as unknown as PoolWithRequestOptions).request({
+      requestTimeout: limits.timeoutMs,
+    });
+    request.stream = true;
+    request.arrayRowMode = true;
+
+    const rows: unknown[][] = [];
+    let columns: string[] = [];
+    let settled = false;
+    let cancelledForCap = false;
+
+    const settle = (action: () => void): void => {
+      if (settled) return;
+      settled = true;
+      action();
+    };
+
+    request.on('recordset', (meta) => {
+      columns = columnNamesFromRecordset(meta);
+    });
+
+    request.on('row', (row) => {
+      if (settled) return;
+      if (rows.length < limits.maxRows) {
+        rows.push(rowAsArray(row));
+        return;
+      }
+      // maxRows + 1: mark truncated, cancel the rest, never buffer further rows.
+      cancelledForCap = true;
+      settle(() => {
+        resolve({ columns, rows, truncated: true });
+      });
+      try {
+        request.cancel();
+      } catch {
+        // Cancellation best-effort; the promise is already resolved.
+      }
+    });
+
+    request.on('error', (error: unknown) => {
+      if (cancelledForCap && isCancelError(error)) return;
+      if (settled) return;
+      settle(() => {
+        if (isDriverTimeout(error)) {
+          reject(new QueryTimeoutError());
+          return;
+        }
+        reject(error instanceof Error ? error : new Error('Query failed'));
+      });
+    });
+
+    request.on('done', () => {
+      if (settled) return;
+      settle(() => {
+        resolve({ columns, rows, truncated: false });
+      });
+    });
+
+    void request.query(sql).catch((error: unknown) => {
+      if (cancelledForCap && isCancelError(error)) return;
+      if (settled) return;
+      settle(() => {
+        if (isDriverTimeout(error)) {
+          reject(new QueryTimeoutError());
+          return;
+        }
+        reject(error instanceof Error ? error : new Error('Query failed'));
+      });
+    });
+  });
 }
 
 function displayType(row: {
@@ -247,6 +380,7 @@ export async function connectSqlServer(connectionString: string): Promise<SqlSer
   return {
     permissions,
     introspect,
+    execute: executeOnPool(pool),
     close: async () => {
       await pool.close();
     },
