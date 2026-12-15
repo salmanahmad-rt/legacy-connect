@@ -81,10 +81,21 @@ export async function connectSqlServer(connectionString: string): Promise<SqlSer
         CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) AS collation
     `);
     const infoRow = dbInfo.recordset[0];
+    if (!infoRow) {
+      throw new Error('Database info query returned no rows; startup refused');
+    }
+    const name = infoRow.name.trim();
+    const defaultSchema = infoRow.default_schema.trim();
+    if (!name) {
+      throw new Error('DB_NAME() returned an empty database name; startup refused');
+    }
+    if (!defaultSchema) {
+      throw new Error('SCHEMA_NAME() returned an empty default schema; startup refused');
+    }
     const database: DbDatabase = {
-      name: infoRow?.name ?? '',
-      defaultSchema: infoRow?.default_schema ?? 'dbo',
-      collation: infoRow?.collation ?? null,
+      name,
+      defaultSchema,
+      collation: infoRow.collation ?? null,
     };
 
     if (tables.length === 0) return { database, tables: [] };

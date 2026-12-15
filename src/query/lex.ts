@@ -8,13 +8,84 @@ function at(sql: string, i: number): string {
   return sql.charAt(i);
 }
 
+function isWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+/** Skip whitespace and line/block comments. Returns a GateResult on a comment error. */
+function skipTrailingNoise(sql: string, start: number): { index: number } | GateResult {
+  let i = start;
+  while (i < sql.length) {
+    const ch = at(sql, i);
+    if (isWhitespace(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '-' && at(sql, i + 1) === '-') {
+      i += 2;
+      while (i < sql.length && at(sql, i) !== '\n' && at(sql, i) !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '/' && at(sql, i + 1) === '*') {
+      if (at(sql, i + 2) === '!' || at(sql, i + 2) === '+') {
+        return reject(
+          'blocked_construct',
+          'Conditional or hint comments (`/*!` / `/*+`) are not allowed',
+        );
+      }
+      i += 2;
+      let closed = false;
+      while (i < sql.length) {
+        if (at(sql, i) === '/' && at(sql, i + 1) === '*') {
+          return reject('blocked_construct', 'Nested block comments are not allowed');
+        }
+        if (at(sql, i) === '*' && at(sql, i + 1) === '/') {
+          i += 2;
+          closed = true;
+          break;
+        }
+        const c = at(sql, i);
+        const cp = c.charCodeAt(0);
+        if (cp > 127) {
+          return reject(
+            'blocked_construct',
+            'Non-ASCII characters are not allowed outside string literals',
+          );
+        }
+        if (cp < 32 && c !== '\t' && c !== '\n' && c !== '\r') {
+          return reject('blocked_construct', 'Control characters are not allowed in the query');
+        }
+        i += 1;
+      }
+      if (!closed) {
+        return reject('blocked_construct', 'Unterminated block comment');
+      }
+      continue;
+    }
+    break;
+  }
+  return { index: i };
+}
+
+function rejectIdentCharset(cp: number, ch: string): GateResult | null {
+  if (cp > 127) {
+    return reject(
+      'blocked_construct',
+      'Non-ASCII characters are not allowed outside string literals',
+    );
+  }
+  if (cp < 32 && ch !== '\t' && ch !== '\n' && ch !== '\r') {
+    return reject('blocked_construct', 'Control characters are not allowed in the query');
+  }
+  return null;
+}
+
 /**
  * Layer A: scan raw SQL before parsing. Rejects encoding tricks, batch separators,
  * variables, nested/unterminated comments, and multiple statements.
  */
 export function lexicalPrecheck(sql: string): GateResult | null {
   let i = 0;
-  let semicolons = 0;
 
   const isIdentStart = (ch: string) =>
     (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_' || ch === '#';
@@ -52,15 +123,15 @@ export function lexicalPrecheck(sql: string): GateResult | null {
         );
       }
       i += 2;
-      let depth = 1;
-      while (i < sql.length && depth > 0) {
+      let closed = false;
+      while (i < sql.length) {
         if (at(sql, i) === '/' && at(sql, i + 1) === '*') {
           return reject('blocked_construct', 'Nested block comments are not allowed');
         }
         if (at(sql, i) === '*' && at(sql, i + 1) === '/') {
-          depth -= 1;
           i += 2;
-          continue;
+          closed = true;
+          break;
         }
         const c = at(sql, i);
         const cp = c.charCodeAt(0);
@@ -75,7 +146,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
         }
         i += 1;
       }
-      if (depth !== 0) {
+      if (!closed) {
         return reject('blocked_construct', 'Unterminated block comment');
       }
       continue;
@@ -88,6 +159,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
     ) {
       if (ch === 'N' || ch === 'n') i += 1;
       i += 1;
+      let closed = false;
       while (i < sql.length) {
         if (at(sql, i) === "'" && at(sql, i + 1) === "'") {
           i += 2;
@@ -95,11 +167,12 @@ export function lexicalPrecheck(sql: string): GateResult | null {
         }
         if (at(sql, i) === "'") {
           i += 1;
+          closed = true;
           break;
         }
         i += 1;
       }
-      if (i > sql.length || at(sql, i - 1) !== "'") {
+      if (!closed) {
         return reject('blocked_construct', 'Unterminated string literal');
       }
       continue;
@@ -107,6 +180,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
 
     if (ch === '[') {
       i += 1;
+      let closed = false;
       while (i < sql.length) {
         if (at(sql, i) === ']' && at(sql, i + 1) === ']') {
           i += 2;
@@ -114,16 +188,15 @@ export function lexicalPrecheck(sql: string): GateResult | null {
         }
         if (at(sql, i) === ']') {
           i += 1;
+          closed = true;
           break;
         }
         const c = at(sql, i);
-        const cp = c.charCodeAt(0);
-        if (cp < 32 && c !== '\t' && c !== '\n' && c !== '\r') {
-          return reject('blocked_construct', 'Control characters are not allowed in the query');
-        }
+        const charset = rejectIdentCharset(c.charCodeAt(0), c);
+        if (charset) return charset;
         i += 1;
       }
-      if (at(sql, i - 1) !== ']') {
+      if (!closed) {
         return reject('blocked_construct', 'Unterminated bracket identifier');
       }
       continue;
@@ -131,6 +204,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
 
     if (ch === '"') {
       i += 1;
+      let closed = false;
       while (i < sql.length) {
         if (at(sql, i) === '"' && at(sql, i + 1) === '"') {
           i += 2;
@@ -138,11 +212,15 @@ export function lexicalPrecheck(sql: string): GateResult | null {
         }
         if (at(sql, i) === '"') {
           i += 1;
+          closed = true;
           break;
         }
+        const c = at(sql, i);
+        const charset = rejectIdentCharset(c.charCodeAt(0), c);
+        if (charset) return charset;
         i += 1;
       }
-      if (at(sql, i - 1) !== '"') {
+      if (!closed) {
         return reject('blocked_construct', 'Unterminated quoted identifier');
       }
       continue;
@@ -153,8 +231,12 @@ export function lexicalPrecheck(sql: string): GateResult | null {
     }
 
     if (ch === ';') {
-      semicolons += 1;
-      i += 1;
+      const after = skipTrailingNoise(sql, i + 1);
+      if (!('index' in after)) return after;
+      if (after.index < sql.length) {
+        return reject('multiple_statements', 'Only one statement is allowed');
+      }
+      i = sql.length;
       continue;
     }
 
@@ -191,13 +273,6 @@ export function lexicalPrecheck(sql: string): GateResult | null {
     }
 
     i += 1;
-  }
-
-  // More than one semicolon means multiple statements. A single trailing `;` is
-  // allowed; a second statement after one `;` is left for the parser so the
-  // reject code can stay specific (parse_error vs multiple_statements).
-  if (semicolons > 1) {
-    return reject('multiple_statements', 'Only one statement is allowed');
   }
 
   return null;

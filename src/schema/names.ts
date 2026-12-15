@@ -16,19 +16,24 @@ export function caseSensitiveFromCollation(collation: string | null): boolean {
     );
   }
   const parts = collation.split('_');
-  let result: boolean | undefined;
+  let hasSensitive = false;
+  let hasInsensitive = false;
   for (const part of parts) {
     const upper = part.toUpperCase();
     if (upper === 'CS' || upper === 'BIN' || upper === 'BIN2') {
-      result = true;
+      hasSensitive = true;
     } else if (upper === 'CI') {
-      result = false;
+      hasInsensitive = true;
     }
   }
-  if (result === undefined) {
+  if (hasSensitive && hasInsensitive) {
     throw new ConfigError(
       `Database collation \`${collation}\` could not be classified as case-sensitive or case-insensitive; startup refused`,
     );
   }
-  return result;
+  if (hasSensitive) return true;
+  if (hasInsensitive) return false;
+  throw new ConfigError(
+    `Database collation \`${collation}\` could not be classified as case-sensitive or case-insensitive; startup refused`,
+  );
 }

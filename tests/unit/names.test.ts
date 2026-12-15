@@ -24,4 +24,8 @@ describe('caseSensitiveFromCollation', () => {
     expect(() => caseSensitiveFromCollation(null)).toThrow(ConfigError);
     expect(() => caseSensitiveFromCollation('Latin1_General')).toThrow(/collation/i);
   });
+
+  it('refuses collations that mark both CS and CI', () => {
+    expect(() => caseSensitiveFromCollation('Latin1_General_CI_CS')).toThrow(/collation/i);
+  });
 });

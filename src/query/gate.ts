@@ -12,6 +12,60 @@ import { lexicalPrecheck } from './lex.js';
 /** Parser-shaped operators that appear as functions but are not callable builtins. */
 const STRUCTURAL_FUNCTIONS = new Set(['EXISTS']);
 
+/** Expression node types the gate understands; anything else is rejected. */
+const KNOWN_EXPR_TYPES = new Set([
+  'select',
+  'column_ref',
+  'double_quote_string',
+  'function',
+  'aggr_func',
+  'cast',
+  'case',
+  'when',
+  'else',
+  'binary_expr',
+  'unary_expr',
+  'expr_list',
+  'window',
+  'star',
+  'interval',
+  'number',
+  'bigint',
+  'decimal',
+  'single_quote_string',
+  'var_string',
+  'hex_string',
+  'full_hex_string',
+  'bit_string',
+  'bool',
+  'boolean',
+  'null',
+  'default',
+  'origin',
+  'param',
+  'ASC',
+  'DESC',
+]);
+
+const LITERAL_TYPES = new Set([
+  'star',
+  'interval',
+  'number',
+  'bigint',
+  'decimal',
+  'single_quote_string',
+  'var_string',
+  'hex_string',
+  'full_hex_string',
+  'bit_string',
+  'bool',
+  'boolean',
+  'null',
+  'default',
+  'origin',
+  'param',
+]);
+
 const { Parser } = ParserModule;
 const parser = new Parser();
 const PARSE_OPT = { database: 'transactsql' as const };
@@ -72,6 +126,14 @@ interface ResolveCtx {
   ctes: Map<string, CteDef>;
 }
 
+function parseError(): GateResult {
+  return {
+    ok: false,
+    code: 'parse_error',
+    message: 'Could not parse the SQL as a single SELECT statement',
+  };
+}
+
 export function checkQuery(sql: string, catalog: Catalog): GateResult {
   try {
     const lex = lexicalPrecheck(sql);
@@ -81,21 +143,11 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
     try {
       ast = parser.astify(sql, PARSE_OPT);
     } catch {
-      return {
-        ok: false,
-        code: 'parse_error',
-        message: 'Could not parse the SQL as a single SELECT statement',
-      };
+      return parseError();
     }
 
     if (Array.isArray(ast)) {
-      if (ast.length === 0) {
-        return {
-          ok: false,
-          code: 'parse_error',
-          message: 'Could not parse the SQL as a single SELECT statement',
-        };
-      }
+      if (ast.length === 0) return parseError();
       if (ast.length > 1) {
         const typed = ast.every(
           (item) =>
@@ -110,22 +162,12 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
             message: 'Only one statement is allowed',
           };
         }
-        return {
-          ok: false,
-          code: 'parse_error',
-          message: 'Could not parse the SQL as a single SELECT statement',
-        };
+        return parseError();
       }
       ast = ast[0];
     }
 
-    if (!ast || typeof ast !== 'object') {
-      return {
-        ok: false,
-        code: 'parse_error',
-        message: 'Could not parse the SQL as a single SELECT statement',
-      };
-    }
+    if (!ast || typeof ast !== 'object') return parseError();
 
     const stmt = ast as Record<string, unknown>;
     if (stmt.type !== 'select') {
@@ -157,11 +199,7 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
     if (error instanceof GateReject) {
       return { ok: false, code: error.code, message: error.message };
     }
-    return {
-      ok: false,
-      code: 'parse_error',
-      message: 'Could not parse the SQL as a single SELECT statement',
-    };
+    return parseError();
   }
 }
 
@@ -201,7 +239,7 @@ function checkSelect(
           return { name: n, bases: base.bases };
         });
       }
-      localCtes.set(cteKey(name, ctx.catalog.caseSensitive), { name, columns });
+      localCtes.set(nameKey(name, ctx.catalog.caseSensitive), { name, columns });
     }
   }
   ctx.ctes = localCtes;
@@ -234,10 +272,7 @@ function checkSelect(
           ? fromSources.filter((s) => sourceMatchesQualifier(s, tableQual, ctx.catalog))
           : fromSources;
         if (tableQual && targets.length === 0) {
-          throw new GateReject(
-            'unknown_table',
-            `Table \`${formatUserTable(tableQual)}\` is not available`,
-          );
+          throw new GateReject('unknown_table', `Table \`${tableQual}\` is not available`);
         }
         for (const src of targets) {
           for (const c of src.columns) {
@@ -247,22 +282,22 @@ function checkSelect(
         }
         continue;
       }
-      const bases = walkExpr(expr, ctx, scope, { orderByAliases: null });
+      const bases = walkExpr(expr, ctx, scope);
       const name = alias ?? (expr ? defaultOutputName(expr) : 'col');
       const proj = { name, bases };
       projected.push(proj);
       if (alias) {
-        selectAliases.set(aliasKey(alias, ctx.catalog.caseSensitive), proj);
+        selectAliases.set(nameKey(alias, ctx.catalog.caseSensitive), proj);
       }
     }
   }
 
-  walkExpr(node.where, ctx, scope, { orderByAliases: null });
+  walkExpr(node.where, ctx, scope);
   walkGroupBy(node.groupby, ctx, scope);
-  walkExpr(node.having, ctx, scope, { orderByAliases: null });
+  walkExpr(node.having, ctx, scope);
   walkOrderBy(node.orderby, ctx, scope, selectAliases);
-  walkExpr(node.limit, ctx, scope, { orderByAliases: null });
-  walkExpr(node.top, ctx, scope, { orderByAliases: null });
+  walkExpr(node.limit, ctx, scope);
+  walkExpr(node.top, ctx, scope);
 
   // UNION / set ops
   if (node._next && typeof node._next === 'object') {
@@ -292,7 +327,7 @@ function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): 
         checkFunction(expr, true);
         const as = aliasName(f.as) ?? 'derived';
         const src: Source = { qualifier: as, extraQualifiers: [], columns: [] };
-        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], { orderByAliases: null });
+        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src]);
         sources.push(src);
         continue;
       }
@@ -304,14 +339,14 @@ function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): 
           throw new GateReject('parse_error', 'Derived tables must have an alias');
         }
         const src: Source = { qualifier: as, extraQualifiers: [], columns: projected };
-        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], { orderByAliases: null });
+        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src]);
         sources.push(src);
         continue;
       }
       throw new GateReject('blocked_construct', 'Unsupported FROM item');
     }
     const src = resolveTableRef(f, ctx);
-    if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], { orderByAliases: null });
+    if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src]);
     sources.push(src);
   }
   return sources;
@@ -326,7 +361,7 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
   const rawSchema = f.schema != null ? stripIdent(asString(f.schema)) : null;
   const rawDb = f.db != null ? stripIdent(asString(f.db)) : null;
 
-  // Parser puts schema in `db` for two-part names.
+  // Parser puts schema in `db` for two-part names; honour `schema` when present.
   let database: string | null = null;
   let schema: string | null = null;
   const table = rawTable;
@@ -334,7 +369,9 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
   if (rawDb && rawSchema) {
     database = rawDb;
     schema = rawSchema;
-  } else if (rawDb && !rawSchema) {
+  } else if (rawSchema) {
+    schema = rawSchema;
+  } else if (rawDb) {
     schema = rawDb;
   }
 
@@ -361,7 +398,8 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
     throw new GateReject('system_catalog', `System catalog \`${userTyped}\` is not available`);
   }
 
-  if (database && !namesEqual(database, ctx.catalog.database, ctx.catalog.caseSensitive)) {
+  // Exact match: server collation can differ from the database collation.
+  if (database && database !== ctx.catalog.database) {
     throw new GateReject(
       'cross_database',
       `Cross-database reference \`${userTyped}\` is not allowed`,
@@ -372,7 +410,7 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
 
   // CTE reference (unqualified only)
   if (!schema && !database) {
-    const cte = ctx.ctes.get(cteKey(table, ctx.catalog.caseSensitive));
+    const cte = ctx.ctes.get(nameKey(table, ctx.catalog.caseSensitive));
     if (cte) {
       return {
         qualifier: as ?? cte.name,
@@ -414,18 +452,23 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
 function walkGroupBy(groupby: unknown, ctx: ResolveCtx, scope: Source[]): void {
   if (!groupby) return;
   if (Array.isArray(groupby)) {
-    for (const g of groupby) walkExpr(g, ctx, scope, { orderByAliases: null });
+    for (const g of groupby) walkExpr(g, ctx, scope);
     return;
   }
   if (typeof groupby === 'object') {
     const g = groupby as Record<string, unknown>;
     if (Array.isArray(g.columns)) {
-      for (const c of g.columns) walkExpr(c, ctx, scope, { orderByAliases: null });
+      for (const c of g.columns) walkExpr(c, ctx, scope);
+    } else {
+      walkExpr(g, ctx, scope);
     }
-    walkExpr(g, ctx, scope, { orderByAliases: null });
   }
 }
 
+/**
+ * Select-list aliases apply only when the ORDER BY item is itself a bare
+ * unqualified column / double-quoted identifier. Deeper uses resolve as columns.
+ */
 function walkOrderBy(
   orderby: unknown,
   ctx: ResolveCtx,
@@ -436,29 +479,42 @@ function walkOrderBy(
   for (const item of orderby) {
     if (!item || typeof item !== 'object') continue;
     const expr = (item as Record<string, unknown>).expr;
-    walkExpr(expr, ctx, scope, { orderByAliases: aliases });
+    if (isBareOrderByAliasExpr(expr)) {
+      const colRaw =
+        (expr as Record<string, unknown>).type === 'double_quote_string'
+          ? asString((expr as Record<string, unknown>).value)
+          : columnNameOf((expr as Record<string, unknown>).column);
+      const hit = aliases.get(nameKey(colRaw, ctx.catalog.caseSensitive));
+      if (hit) {
+        for (const b of hit.bases) ctx.columns.add(b);
+        continue;
+      }
+    }
+    walkExpr(expr, ctx, scope);
   }
 }
 
-interface WalkOpts {
-  orderByAliases: Map<string, ProjectedColumn> | null;
-  skipColumnResolve?: boolean;
+function isBareOrderByAliasExpr(expr: unknown): boolean {
+  if (!expr || typeof expr !== 'object') return false;
+  const n = expr as Record<string, unknown>;
+  if (n.type === 'double_quote_string') return true;
+  if (n.type !== 'column_ref') return false;
+  const table = n.table;
+  const schema = n.schema;
+  const db = n.db;
+  return (table == null || table === '') && schema == null && db == null;
 }
 
-function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[], opts: WalkOpts): string[] {
+function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
   if (node == null) return [];
   if (Array.isArray(node)) {
     const all: string[] = [];
-    for (const n of node) all.push(...walkExpr(n, ctx, scope, opts));
+    for (const n of node) all.push(...walkExpr(n, ctx, scope));
     return all;
   }
   if (typeof node !== 'object') return [];
   const n = node as Record<string, unknown>;
-  const type = n.type;
-
-  if (type === 'select') {
-    return flattenBases(checkSelect(n, ctx, scope));
-  }
+  const type = typeof n.type === 'string' ? n.type : null;
 
   // Subquery wrapper from node-sql-parser: { tableList, columnList, ast }
   if (n.ast && typeof n.ast === 'object' && type !== 'select') {
@@ -466,10 +522,29 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[], opts: WalkOpt
     if (inner.type === 'select') {
       return flattenBases(checkSelect(inner, ctx, scope));
     }
+    const innerType = typeof inner.type === 'string' ? inner.type : 'unknown';
+    throw new GateReject('blocked_construct', `Unsupported construct \`${innerType}\``);
+  }
+
+  if (type === null) {
+    // Untyped containers (TOP, partition wrappers): walk children only.
+    return walkUntypedContainer(n, ctx, scope);
+  }
+
+  if (!KNOWN_EXPR_TYPES.has(type)) {
+    throw new GateReject('blocked_construct', `Unsupported construct \`${type}\``);
+  }
+
+  if (type === 'select') {
+    return flattenBases(checkSelect(n, ctx, scope));
+  }
+
+  if (LITERAL_TYPES.has(type)) {
+    return [];
   }
 
   if (type === 'column_ref') {
-    return resolveColumnRef(n, ctx, scope, opts);
+    return resolveColumnRef(n, ctx, scope);
   }
 
   if (type === 'double_quote_string') {
@@ -478,54 +553,25 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[], opts: WalkOpt
       { type: 'column_ref', table: null, column: asString(n.value) },
       ctx,
       scope,
-      opts,
     );
   }
 
   if (type === 'function' || type === 'aggr_func') {
-    const fname = functionName(n).toUpperCase();
-    if (!STRUCTURAL_FUNCTIONS.has(fname)) {
-      checkFunction(n, false);
-    }
-    const bases: string[] = [];
-    const args = n.args;
-    if (args && typeof args === 'object') {
-      const argObj = args as Record<string, unknown>;
-      if (argObj.type === 'star' || (argObj.expr && isStarValue(argObj.expr))) {
-        // COUNT(*) — not a projection star
-        return bases;
-      }
-      const list = Array.isArray(argObj.value) ? argObj.value : argObj.expr ? [argObj.expr] : [];
-      list.forEach((arg, index) => {
-        if (index === 0 && DATEPART_FUNCTIONS.has(fname)) {
-          // date part keyword — skip column resolution
-          return;
-        }
-        if (index === 0 && TYPE_FIRST_ARG_FUNCTIONS.has(fname)) {
-          // type name may appear as column_ref or function — skip
-          return;
-        }
-        bases.push(...walkExpr(arg, ctx, scope, opts));
-      });
-    }
-    if (n.over) walkExpr(n.over, ctx, scope, opts);
-    if (n.within_group) walkExpr(n.within_group, ctx, scope, opts);
-    return bases;
+    return walkFunction(n, ctx, scope);
   }
 
   if (type === 'cast') {
-    return walkExpr(n.expr, ctx, scope, opts);
+    return walkExpr(n.expr, ctx, scope);
   }
 
-  if (type === 'case') {
+  if (type === 'case' || type === 'when' || type === 'else') {
     const bases: string[] = [];
-    bases.push(...walkExpr(n.expr, ctx, scope, opts));
+    bases.push(...walkExpr(n.expr, ctx, scope));
+    bases.push(...walkExpr(n.cond, ctx, scope));
+    bases.push(...walkExpr(n.result, ctx, scope));
     if (Array.isArray(n.args)) {
       for (const arm of n.args) {
-        if (!arm || typeof arm !== 'object') continue;
-        const a = arm as Record<string, unknown>;
-        bases.push(...walkExpr(a.cond, ctx, scope, opts));
-        bases.push(...walkExpr(a.result, ctx, scope, opts));
+        bases.push(...walkExpr(arm, ctx, scope));
       }
     }
     return bases;
@@ -533,35 +579,117 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[], opts: WalkOpt
 
   if (type === 'binary_expr' || type === 'unary_expr') {
     return [
-      ...walkExpr(n.left, ctx, scope, opts),
-      ...walkExpr(n.right, ctx, scope, opts),
-      ...walkExpr(n.expr, ctx, scope, opts),
+      ...walkExpr(n.left, ctx, scope),
+      ...walkExpr(n.right, ctx, scope),
+      ...walkExpr(n.expr, ctx, scope),
     ];
   }
 
   if (type === 'expr_list') {
-    return walkExpr(n.value, ctx, scope, opts);
+    return walkExpr(n.value, ctx, scope);
   }
 
   if (type === 'window') {
     return [
-      ...walkExpr(n.as_window_specification, ctx, scope, opts),
-      ...walkExpr(n.window_specification, ctx, scope, opts),
-      ...walkExpr(n.partitionby, ctx, scope, opts),
-      ...walkExpr(n.orderby, ctx, scope, opts),
+      ...walkExpr(n.as_window_specification, ctx, scope),
+      ...walkExpr(n.window_specification, ctx, scope),
+      ...walkExpr(n.partitionby, ctx, scope),
+      ...walkExpr(n.orderby, ctx, scope),
     ];
   }
 
-  // Generic deep walk for remaining shapes (EXISTS, IN lists, etc.)
+  // ORDER BY direction nodes inside OVER (…)
+  if (type === 'ASC' || type === 'DESC') {
+    return walkExpr(n.expr, ctx, scope);
+  }
+
+  throw new GateReject('blocked_construct', `Unsupported construct \`${type}\``);
+}
+
+function walkUntypedContainer(
+  n: Record<string, unknown>,
+  ctx: ResolveCtx,
+  scope: Source[],
+): string[] {
   const bases: string[] = [];
   for (const [key, value] of Object.entries(n)) {
-    if (key === 'type' || key === 'operator' || key === 'join' || key === 'as') continue;
+    if (
+      key === 'type' ||
+      key === 'operator' ||
+      key === 'join' ||
+      key === 'as' ||
+      key === 'tableList' ||
+      key === 'columnList'
+    ) {
+      continue;
+    }
     if (key === 'table_hint') {
       throw new GateReject('blocked_construct', 'Table hints (`WITH (...)`) are not allowed');
     }
-    bases.push(...walkExpr(value, ctx, scope, opts));
+    bases.push(...walkExpr(value, ctx, scope));
   }
   return bases;
+}
+
+function walkFunction(n: Record<string, unknown>, ctx: ResolveCtx, scope: Source[]): string[] {
+  const fname = functionName(n).toUpperCase();
+  if (!STRUCTURAL_FUNCTIONS.has(fname)) {
+    checkFunction(n, false);
+  }
+  const bases: string[] = [];
+  const args = n.args;
+  if (args && typeof args === 'object') {
+    const argObj = args as Record<string, unknown>;
+    if (argObj.type === 'star' || (argObj.expr && isStarValue(argObj.expr))) {
+      // COUNT(*) — not a projection star
+      return bases;
+    }
+    const list = Array.isArray(argObj.value) ? argObj.value : argObj.expr ? [argObj.expr] : [];
+    list.forEach((arg, index) => {
+      if (index === 0 && DATEPART_FUNCTIONS.has(fname)) {
+        if (isBareUnqualifiedIdent(arg)) return;
+        throw new GateReject(
+          'blocked_construct',
+          `Function \`${fname}\` first argument must be a date part keyword`,
+        );
+      }
+      if (index === 0 && TYPE_FIRST_ARG_FUNCTIONS.has(fname)) {
+        if (isDataTypeNode(arg)) return;
+        throw new GateReject(
+          'blocked_construct',
+          `Function \`${fname}\` first argument must be a data type`,
+        );
+      }
+      bases.push(...walkExpr(arg, ctx, scope));
+    });
+  }
+  if (n.over) walkExpr(n.over, ctx, scope);
+  if (n.within_group) walkExpr(n.within_group, ctx, scope);
+  return bases;
+}
+
+function isBareUnqualifiedIdent(arg: unknown): boolean {
+  if (!arg || typeof arg !== 'object') return false;
+  const n = arg as Record<string, unknown>;
+  if (n.type !== 'column_ref') return false;
+  return (n.table == null || n.table === '') && n.schema == null && n.db == null;
+}
+
+function isDataTypeNode(arg: unknown): boolean {
+  if (!arg || typeof arg !== 'object') return false;
+  const n = arg as Record<string, unknown>;
+  if (typeof n.dataType === 'string') return true;
+  if (Array.isArray(arg)) {
+    return arg.some((item) => item && typeof item === 'object' && 'dataType' in item);
+  }
+  // CONVERT(int, …) — type name as bare identifier
+  if (isBareUnqualifiedIdent(n)) return true;
+  // CONVERT(varchar(10), …) — type as a function that is not an allowed builtin
+  if (n.type === 'function') {
+    const name = functionName(n).toUpperCase();
+    return !ALLOWED_FUNCTIONS.has(name) && !STRUCTURAL_FUNCTIONS.has(name);
+  }
+  return false;
 }
 
 function checkFunction(n: Record<string, unknown>, inFrom: boolean): void {
@@ -578,12 +706,7 @@ function checkFunction(n: Record<string, unknown>, inFrom: boolean): void {
   }
 }
 
-function resolveColumnRef(
-  n: Record<string, unknown>,
-  ctx: ResolveCtx,
-  scope: Source[],
-  opts: WalkOpts,
-): string[] {
+function resolveColumnRef(n: Record<string, unknown>, ctx: ResolveCtx, scope: Source[]): string[] {
   const colRaw = columnNameOf(n.column ?? n);
   if (colRaw === '*') {
     // Should be handled by select list; COUNT(*) uses type star
@@ -594,28 +717,14 @@ function resolveColumnRef(
   const schemaQual = n.schema != null && n.schema !== '' ? asString(n.schema) : null;
   const dbQual = n.db != null && n.db !== '' ? asString(n.db) : null;
 
-  // ORDER BY alias wins when unqualified
-  if (!tableQual && !schemaQual && opts.orderByAliases) {
-    const hit = opts.orderByAliases.get(aliasKey(colRaw, ctx.catalog.caseSensitive));
-    if (hit) return hit.bases;
-  }
-
   if (tableQual || schemaQual) {
     const qualifier = schemaQual ? `${schemaQual}.${tableQual ?? ''}` : (tableQual ?? '');
-    // Also allow schema.table.column where table field holds table and schema holds schema —
-    // already handled. Three-part: schema.table as qualifier matching extraQualifiers.
     const matches = scope.filter((s) => sourceMatchesQualifier(s, qualifier, ctx.catalog));
     if (matches.length === 0) {
-      // Try full SalesLT.Customer style stored in table+schema
-      const full = schemaQual && tableQual ? `${schemaQual}.${tableQual}` : qualifier;
-      const matches2 = scope.filter((s) => sourceMatchesQualifier(s, full, ctx.catalog));
-      if (matches2.length === 0) {
-        throw new GateReject(
-          'unknown_column',
-          `Column \`${formatUserColumn(dbQual, schemaQual, tableQual, colRaw)}\` is not available`,
-        );
-      }
-      return pickColumnFromSources(matches2, colRaw, ctx, schemaQual, tableQual);
+      throw new GateReject(
+        'unknown_column',
+        `Column \`${formatUserColumn(dbQual, schemaQual, tableQual, colRaw)}\` is not available`,
+      );
     }
     return pickColumnFromSources(matches, colRaw, ctx, schemaQual, tableQual);
   }
@@ -782,10 +891,6 @@ function formatParts(database: string | null, schema: string | null, table: stri
   return [database, schema, table].filter((p) => p != null && p !== '').join('.');
 }
 
-function formatUserTable(name: string): string {
-  return name;
-}
-
 function formatUserColumn(
   db: string | null,
   schema: string | null,
@@ -795,10 +900,6 @@ function formatUserColumn(
   return [db, schema, table, column].filter((p) => p != null && p !== '').join('.');
 }
 
-function aliasKey(name: string, caseSensitive: boolean): string {
-  return caseSensitive ? name : name.toLowerCase();
-}
-
-function cteKey(name: string, caseSensitive: boolean): string {
+function nameKey(name: string, caseSensitive: boolean): string {
   return caseSensitive ? name : name.toLowerCase();
 }
