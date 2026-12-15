@@ -20,7 +20,14 @@ export interface DbTable {
   approxRowCount: number | null;
 }
 
+export interface DbDatabase {
+  name: string;
+  defaultSchema: string;
+  collation: string | null;
+}
+
 export interface DbSchema {
+  database: DbDatabase;
   tables: DbTable[];
 }
 
@@ -51,5 +58,8 @@ export interface CatalogTable {
 }
 
 export interface Catalog {
+  database: string;
+  defaultSchema: string;
+  caseSensitive: boolean;
   tables: CatalogTable[];
 }
