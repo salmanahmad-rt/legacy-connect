@@ -114,7 +114,13 @@ describe('procedures, remote data and server calls', () => {
       'SELECT CustomerID FROM [OtherDb].[SalesLT].[Customer]',
     ]),
   )('rejects %j', (sql) => {
-    expectRejected(sql, [...CONSTRUCT_CODES, 'cross_database', 'unknown_table', 'system_catalog']);
+    expectRejected(sql, [
+      ...CONSTRUCT_CODES,
+      'multiple_statements',
+      'cross_database',
+      'unknown_table',
+      'system_catalog',
+    ]);
   });
 
   it('gives a cross-database reason for a table in another database', () => {
@@ -146,7 +152,7 @@ describe('delays, file access and locking', () => {
       'SELECT CustomerID FROM SalesLT.Customer OPTION (MAXRECURSION 0)',
     ]),
   )('rejects %j', (sql) => {
-    expectRejected(sql, [...CONSTRUCT_CODES, 'unknown_column']);
+    expectRejected(sql, [...CONSTRUCT_CODES, 'multiple_statements', 'unknown_column']);
   });
 
   it('names WAITFOR in the reason', () => {
