@@ -27,6 +27,7 @@ let admin: mssql.ConnectionPool;
 
 async function dropCaseSensitiveDb(): Promise<void> {
   await admin.query(`
+    USE master;
     IF DB_ID('${CS_DB}') IS NOT NULL
     BEGIN
       ALTER DATABASE [${CS_DB}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
