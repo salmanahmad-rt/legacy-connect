@@ -1,25 +1,25 @@
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { describe, expect, it } from 'vitest';
 
 const cliPath = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
 
 describe('stdio CLI', () => {
-  it('completes the MCP handshake and lists zero tools', async () => {
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--import', 'tsx', cliPath],
-      stderr: 'pipe',
+  it('exits with usage when --config is missing', async () => {
+    const child = spawn(process.execPath, ['--import', 'tsx', cliPath], {
+      stdio: ['ignore', 'ignore', 'pipe'],
     });
-    const client = new Client({ name: 'test-client', version: '0.0.0' });
-    try {
-      await client.connect(transport);
-      expect(client.getServerVersion()?.name).toBe('legacy-connect');
-      const { tools } = await client.listTools();
-      expect(tools).toEqual([]);
-    } finally {
-      await client.close();
-    }
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    const code = await new Promise<number | null>((resolve) => {
+      child.on('close', (exitCode) => {
+        resolve(exitCode);
+      });
+    });
+    expect(code).toBe(1);
+    expect(stderr).toMatch(/Usage:.*--config/s);
   }, 30_000);
 });

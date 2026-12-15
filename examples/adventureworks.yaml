@@ -1,0 +1,27 @@
+database:
+  engine: sqlserver
+  connectionStringEnv: LC_DB_URL
+
+# Optional. Defaults shown.
+# limits:
+#   timeoutSeconds: 15
+#   maxRows: 200
+#   maxResponseKb: 256
+
+expose:
+  - table: SalesLT.Customer
+    columns: [CustomerID, FirstName, CompanyName, EmailAddress, Phone]
+    mask:
+      EmailAddress: email
+      Phone: last4
+  - table: SalesLT.SalesOrderHeader
+    columns: '*'
+    hide: [CreditCardApprovalCode]
+  - table: SalesLT.Product
+    columns: [ProductID, Name, ProductNumber, ListPrice, SellStartDate]
+
+glossary:
+  SalesLT.SalesOrderHeader: One row per customer order.
+  SalesLT.SalesOrderHeader.Status: 1=In process, 5=Shipped
+  SalesLT.Customer: People and companies that place orders.
+  SalesLT.Product: Items offered for sale.
