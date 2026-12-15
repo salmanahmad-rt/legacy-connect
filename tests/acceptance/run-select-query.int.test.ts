@@ -22,9 +22,12 @@ const connectionString = (user: string, pass: string) =>
 /** 847 × 847 × 847 rows: far too many to read within the timeout. */
 const HUGE =
   'SELECT a.CustomerID FROM SalesLT.Customer AS a CROSS JOIN SalesLT.Customer AS b CROSS JOIN SalesLT.Customer AS c';
-/** Counting about 19 billion joined rows takes far longer than a second. */
+/**
+ * About 16 trillion joined rows, summed as bigint so it can neither overflow nor finish
+ * within a second, even with batch-mode execution on a fast runner.
+ */
 const SLOW =
-  'SELECT COUNT(*) AS n FROM SalesLT.Customer AS a CROSS JOIN SalesLT.Customer AS b CROSS JOIN SalesLT.Customer AS c CROSS JOIN SalesLT.SalesOrderHeader AS d';
+  'SELECT SUM(CAST(1 AS bigint)) AS n FROM SalesLT.Customer AS a CROSS JOIN SalesLT.Customer AS b CROSS JOIN SalesLT.Customer AS c CROSS JOIN SalesLT.Customer AS d CROSS JOIN SalesLT.SalesOrderHeader AS e';
 
 let admin: mssql.ConnectionPool;
 const apps: App[] = [];
