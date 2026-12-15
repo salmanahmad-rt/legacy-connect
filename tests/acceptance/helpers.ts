@@ -1,5 +1,5 @@
 /**
- * Shared fixtures for the phase 1a acceptance tests.
+ * Shared fixtures for the acceptance and red-team tests.
  * PROTECTED: the implementer must not edit files under tests/acceptance.
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { expect } from 'vitest';
 import { parseConfig, type Config } from '../../src/config.js';
-import type { DbSchema, DbTable } from '../../src/schema/types.js';
+import type { DbDatabase, DbSchema, DbTable } from '../../src/schema/types.js';
 
 export interface ExposeEntry {
   table: string;
@@ -46,7 +46,7 @@ export function config(overrides: Record<string, unknown> = {}): Config {
 
 const col = (name: string, dataType = 'int', nullable = false) => ({ name, dataType, nullable });
 
-export function dbSchema(): DbSchema {
+export function dbSchema(database: Partial<DbDatabase> = {}): DbSchema {
   const tables: DbTable[] = [
     {
       schema: 'SalesLT',
@@ -109,7 +109,15 @@ export function dbSchema(): DbSchema {
       foreignKeys: [],
     },
   ];
-  return { tables };
+  return {
+    database: {
+      name: 'AdventureWorksLT',
+      defaultSchema: 'dbo',
+      collation: 'SQL_Latin1_General_CP1_CI_AS',
+      ...database,
+    },
+    tables,
+  };
 }
 
 /** Names that exist in the database but must never appear in any tool output. */

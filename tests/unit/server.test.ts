@@ -26,6 +26,11 @@ const fixtureConfig = parseConfig({
 });
 
 const fixtureSchema: DbSchema = {
+  database: {
+    name: 'AdventureWorksLT',
+    defaultSchema: 'dbo',
+    collation: 'SQL_Latin1_General_CP1_CI_AS',
+  },
   tables: [
     {
       schema: 'SalesLT',

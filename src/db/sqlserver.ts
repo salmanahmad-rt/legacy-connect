@@ -1,5 +1,5 @@
 import mssql from 'mssql';
-import type { DbColumn, DbForeignKey, DbSchema, DbTable } from '../schema/types.js';
+import type { DbColumn, DbDatabase, DbForeignKey, DbSchema, DbTable } from '../schema/types.js';
 
 export interface SqlServerPool {
   permissions(): Promise<string[]>;
@@ -70,7 +70,35 @@ export async function connectSqlServer(connectionString: string): Promise<SqlSer
   }
 
   async function introspect(tables: string[]): Promise<DbSchema> {
-    if (tables.length === 0) return { tables: [] };
+    const dbInfo = await pool.request().query<{
+      name: string;
+      default_schema: string;
+      collation: string | null;
+    }>(`
+      SELECT
+        DB_NAME() AS name,
+        SCHEMA_NAME() AS default_schema,
+        CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) AS collation
+    `);
+    const infoRow = dbInfo.recordset[0];
+    if (!infoRow) {
+      throw new Error('Database info query returned no rows; startup refused');
+    }
+    const name = infoRow.name.trim();
+    const defaultSchema = infoRow.default_schema.trim();
+    if (!name) {
+      throw new Error('DB_NAME() returned an empty database name; startup refused');
+    }
+    if (!defaultSchema) {
+      throw new Error('SCHEMA_NAME() returned an empty default schema; startup refused');
+    }
+    const database: DbDatabase = {
+      name,
+      defaultSchema,
+      collation: infoRow.collation ?? null,
+    };
+
+    if (tables.length === 0) return { database, tables: [] };
 
     const tablesParam = tables.join('\u0001');
     const req = () => pool.request().input('tables', mssql.NVarChar, tablesParam);
@@ -213,7 +241,7 @@ export async function connectSqlServer(connectionString: string): Promise<SqlSer
       if (table) table.approxRowCount = Number(row.approx_rows);
     }
 
-    return { tables: [...tableMap.values()] };
+    return { database, tables: [...tableMap.values()] };
   }
 
   return {
