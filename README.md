@@ -38,7 +38,7 @@ Runs one approved Transact-SQL `SELECT` and returns columns plus rows. The SQL t
 | `maxRows`        | 200     | Streams results and cancels after this many rows; `truncatedReason` is `max_rows`.      |
 | `maxResponseKb`  | 256     | Drops trailing rows so the JSON payload fits; `truncatedReason` is `max_response_size`. |
 
-Masked columns are refused until result masking lands in a later release. Results cap dates as ISO strings and binary as `0x`-prefixed hex.
+Masked columns are refused until result masking lands in a later release. Dates are returned as ISO strings and binary values as `0x`-prefixed hex.
 
 ## Configuration
 
