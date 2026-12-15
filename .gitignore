@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.samples/
+audit/
+*.log
+.env
+.env.*
+!.env.example
+PLAN.md
+.claude/settings.local.json

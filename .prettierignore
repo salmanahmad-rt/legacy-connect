@@ -1,0 +1,6 @@
+dist/
+coverage/
+.samples/
+package-lock.json
+PLAN.md
+CLAUDE.md
