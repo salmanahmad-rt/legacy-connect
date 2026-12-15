@@ -23,7 +23,11 @@ export async function createApp(options: {
     assertReadOnly(await pool.permissions(), { allowWrite: options.allowWrite });
     const exposedTables = options.config.expose.map((e) => e.table);
     const schema = await pool.introspect(exposedTables);
-    const server = createServer({ config: options.config, schema });
+    const server = createServer({
+      config: options.config,
+      schema,
+      executor: pool.execute,
+    });
     const active = pool;
     return {
       server,

@@ -3,8 +3,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import pkg from '../../package.json' with { type: 'json' };
 import { parseConfig } from '../../src/config.js';
+import type { QueryExecutor } from '../../src/query/executor.js';
 import type { DbSchema } from '../../src/schema/types.js';
 import { createServer } from '../../src/server.js';
+
+const neverExecute: QueryExecutor = (sql) =>
+  Promise.reject(new Error(`executor must not be called (got: ${sql})`));
 
 const fixtureConfig = parseConfig({
   database: { engine: 'sqlserver', connectionStringEnv: 'LC_DB_URL' },
@@ -78,7 +82,11 @@ describe('createServer', () => {
   });
 
   async function connect(): Promise<Client> {
-    const server = createServer({ config: fixtureConfig, schema: fixtureSchema });
+    const server = createServer({
+      config: fixtureConfig,
+      schema: fixtureSchema,
+      executor: neverExecute,
+    });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name: 'test-client', version: '0.0.0' });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -95,12 +103,13 @@ describe('createServer', () => {
     expect(c.getServerCapabilities()?.tools).toBeDefined();
   });
 
-  it('lists the three schema tools', async () => {
+  it('lists the schema tools and run_select_query', async () => {
     const c = await connect();
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       'describe_table',
       'list_tables',
+      'run_select_query',
       'search_schema',
     ]);
   });
