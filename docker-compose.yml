@@ -1,6 +1,7 @@
 # Local and CI test databases loaded with the public sample data.
 # Run `npm run samples:fetch` first, then `npm run db:up`.
-# Ports bind to 127.0.0.1 only. Override them in .env if they are taken.
+# Ports bind to 127.0.0.1 only. They avoid the engines' default ports so they don't
+# clash with a locally installed database. Override them in .env if they are taken.
 name: legacy-connect
 
 x-mssql-image: &mssql-image mcr.microsoft.com/mssql/server:2022-latest
@@ -13,7 +14,7 @@ services:
       MSSQL_PID: Developer
       MSSQL_SA_PASSWORD: ${LC_MSSQL_SA_PASSWORD:?Set LC_MSSQL_SA_PASSWORD (see .env.example)}
     ports:
-      - '127.0.0.1:${LC_MSSQL_PORT:-1433}:1433'
+      - '127.0.0.1:${LC_MSSQL_PORT:-14330}:1433'
     volumes:
       - ./.samples/mssql:/samples:ro
     healthcheck:
@@ -52,7 +53,7 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${LC_MYSQL_ROOT_PASSWORD:?Set LC_MYSQL_ROOT_PASSWORD (see .env.example)}
     ports:
-      - '127.0.0.1:${LC_MYSQL_PORT:-3306}:3306'
+      - '127.0.0.1:${LC_MYSQL_PORT:-13306}:3306'
     volumes:
       - ./.samples/mysql:/docker-entrypoint-initdb.d:ro
     # TCP to 127.0.0.1 only answers after the init scripts finish and the real server starts.
@@ -70,7 +71,7 @@ services:
     environment:
       MARIADB_ROOT_PASSWORD: ${LC_MYSQL_ROOT_PASSWORD:?Set LC_MYSQL_ROOT_PASSWORD (see .env.example)}
     ports:
-      - '127.0.0.1:${LC_MARIADB_PORT:-3307}:3306'
+      - '127.0.0.1:${LC_MARIADB_PORT:-13307}:3306'
     volumes:
       - ./.samples/mariadb:/docker-entrypoint-initdb.d:ro
     healthcheck:
