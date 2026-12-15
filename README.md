@@ -2,7 +2,7 @@
 
 Legacy Connect is an MCP server that gives Claude read-only access to existing SQL Server and MySQL/MariaDB databases. You run it on your own infrastructure, next to the database, and you decide exactly which tables and columns Claude can see.
 
-> **Status: pre-release.** Phase 1a is in place: validated config, a SQL Server adapter, a startup permission check, and the schema tools (`list_tables`, `describe_table`, `search_schema`). Query execution arrives in the next releases. Don't use it against production data yet.
+> **Status: pre-release.** Phase 1b is in place: validated config, a SQL Server adapter, a startup permission check, the schema tools, the SELECT parser gate, and `run_select_query` with row/timeout/size limits. Masking of returned values and the audit log arrive next. Don't use it against production data yet.
 
 ## What it will do
 
@@ -26,7 +26,19 @@ Each layer holds even if the one above it fails:
 
 ## Query rules
 
-The parser gate (used by `run_select_query` in a later release) accepts a single SQL Server `SELECT`, including CTEs, joins, subqueries, `UNION`, and a fixed allowlist of built-in functions. It rejects multiple statements, non-`SELECT` statements, `SELECT INTO`, table hints, `OPTION` clauses, variables, system catalogs, cross-database and linked-server names, and any table or column that is not exposed. Identifier matching follows the database collation; double-quoted names are treated as identifiers (`QUOTED_IDENTIFIER ON`). Errors name what was typed and never reveal hidden objects. When more than one table is in scope (a join, or a subquery inside another query), every column must be qualified with its table or alias, for example `h.Status`.
+The parser gate used by `run_select_query` accepts a single SQL Server `SELECT`, including CTEs, joins, subqueries, `UNION`, and a fixed allowlist of built-in functions. It rejects multiple statements, non-`SELECT` statements, `SELECT INTO`, table hints, `OPTION` clauses, variables, system catalogs, cross-database and linked-server names, and any table or column that is not exposed. `SELECT *` and `t.*` are rejected (list the columns you need, or call `describe_table`). `FOR JSON` and `FOR XML` are blocked because they pack the whole result into one value. Identifier matching follows the database collation; double-quoted names are treated as identifiers (`QUOTED_IDENTIFIER ON`). Errors name what was typed and never reveal hidden objects. When more than one table is in scope (a join, or a subquery inside another query), every column must be qualified with its table or alias, for example `h.Status`.
+
+## `run_select_query`
+
+Runs one approved Transact-SQL `SELECT` and returns columns plus rows. The SQL text is executed exactly as approved — no rewriting, no added `TOP`. Limits (from `limits` in the config, with defaults):
+
+| Limit            | Default | Behaviour                                                                               |
+| ---------------- | ------- | --------------------------------------------------------------------------------------- |
+| `timeoutSeconds` | 15      | Driver request timeout; the request is cancelled when it expires.                       |
+| `maxRows`        | 200     | Streams results and cancels after this many rows; `truncatedReason` is `max_rows`.      |
+| `maxResponseKb`  | 256     | Drops trailing rows so the JSON payload fits; `truncatedReason` is `max_response_size`. |
+
+Masked columns are refused until result masking lands in a later release. Results cap dates as ISO strings and binary as `0x`-prefixed hex.
 
 ## Configuration
 
