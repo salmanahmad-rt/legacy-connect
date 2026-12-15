@@ -9,3 +9,5 @@ audit/
 !.env.example
 PLAN.md
 .claude/settings.local.json
+.handoff/
+local/
