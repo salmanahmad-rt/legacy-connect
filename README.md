@@ -24,6 +24,10 @@ Each layer holds even if the one above it fails:
 5. **Execution limits.** Statement timeout, row cap, response size cap and a small connection pool.
 6. **Audit log.** One JSON line per call with the SQL, parameters, counts, timing and outcome. Row values are never logged.
 
+## Query rules
+
+The parser gate (used by `run_select_query` in a later release) accepts a single SQL Server `SELECT`, including CTEs, joins, subqueries, `UNION`, and a fixed allowlist of built-in functions. It rejects multiple statements, non-`SELECT` statements, `SELECT INTO`, table hints, `OPTION` clauses, variables, system catalogs, cross-database and linked-server names, and any table or column that is not exposed. Identifier matching follows the database collation; double-quoted names are treated as identifiers (`QUOTED_IDENTIFIER ON`). Errors name what was typed and never reveal hidden objects.
+
 ## Configuration
 
 Point the CLI at a YAML file:
@@ -87,7 +91,7 @@ To try the server in the MCP Inspector (needs `LC_DB_URL` and a SELECT-only logi
 
 ```sh
 npm run build
-npx @modelcontextprotocol/inspector --cli node dist/cli.js --config examples/adventureworks.yaml --method tools/list
+npx @modelcontextprotocol/inspector --cli --method tools/list -- node dist/cli.js --config examples/adventureworks.yaml
 ```
 
 ## License
