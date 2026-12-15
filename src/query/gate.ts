@@ -82,7 +82,7 @@ export type RejectCode =
   | 'ambiguous_column';
 
 export type GateResult =
-  | { ok: true; tables: string[]; columns: string[]; star: boolean }
+  | { ok: true; tables: string[]; columns: string[] }
   | { ok: false; code: RejectCode; message: string };
 
 class GateReject extends Error {
@@ -122,7 +122,6 @@ interface ResolveCtx {
   catalog: Catalog;
   tables: Set<string>;
   columns: Set<string>;
-  star: boolean;
   ctes: Map<string, CteDef>;
 }
 
@@ -143,6 +142,14 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
     try {
       ast = parser.astify(sql, PARSE_OPT);
     } catch {
+      // node-sql-parser rejects schema-qualified stars (Schema.Table.*); still block them.
+      if (sql.includes('.*')) {
+        return {
+          ok: false,
+          code: 'blocked_construct',
+          message: '`SELECT *` is not allowed; list the columns you need or use describe_table.',
+        };
+      }
       return parseError();
     }
 
@@ -183,7 +190,6 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
       catalog,
       tables: new Set(),
       columns: new Set(),
-      star: false,
       ctes: new Map(),
     };
 
@@ -193,7 +199,6 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
       ok: true,
       tables: [...ctx.tables].sort(),
       columns: [...ctx.columns].sort(),
-      star: ctx.star,
     };
   } catch (error) {
     if (error instanceof GateReject) {
@@ -209,7 +214,7 @@ function checkSelect(
   enclosing: Source[],
 ): ProjectedColumn[] {
   assertNoInto(node);
-  assertNoForUpdate(node);
+  assertNoForClause(node);
 
   // CTEs for this SELECT
   const localCtes = new Map(ctx.ctes);
@@ -253,34 +258,21 @@ function checkSelect(
 
   const columns = node.columns;
   if (columns === '*') {
-    ctx.star = true;
-    for (const src of fromSources) {
-      for (const col of src.columns) {
-        for (const b of col.bases) ctx.columns.add(b);
-        projected.push(col);
-      }
-    }
+    rejectStarProjection(fromSources);
   } else if (Array.isArray(columns)) {
     for (const col of columns) {
       const item = col as Record<string, unknown>;
       const expr = item.expr as Record<string, unknown> | undefined;
       const alias = aliasName(item.as);
       if (expr && isStarColumn(expr)) {
-        ctx.star = true;
-        const tableQual = typeof expr.table === 'string' ? expr.table : null;
+        const tableQual = starTableQualifier(expr);
         const targets = tableQual
           ? fromSources.filter((s) => sourceMatchesQualifier(s, tableQual, ctx.catalog))
           : fromSources;
         if (tableQual && targets.length === 0) {
           throw new GateReject('unknown_table', `Table \`${tableQual}\` is not available`);
         }
-        for (const src of targets) {
-          for (const c of src.columns) {
-            for (const b of c.bases) ctx.columns.add(b);
-            projected.push(c);
-          }
-        }
-        continue;
+        rejectStarProjection(targets);
       }
       const bases = walkExpr(expr, ctx, scope);
       const name = alias ?? (expr ? defaultOutputName(expr) : 'col');
@@ -308,6 +300,31 @@ function checkSelect(
   }
 
   return projected;
+}
+
+function starTableQualifier(expr: Record<string, unknown>): string | null {
+  const table = typeof expr.table === 'string' ? expr.table : null;
+  if (!table) return null;
+  const schema =
+    typeof expr.schema === 'string' ? expr.schema : typeof expr.db === 'string' ? expr.db : null;
+  return schema ? `${schema}.${table}` : table;
+}
+
+function rejectStarProjection(sources: Source[]): never {
+  const parts: string[] = [];
+  for (const src of sources) {
+    if (!src.catalogName) continue;
+    const names = src.columns.map((c) => c.name).join(', ');
+    parts.push(`\`${src.catalogName}\`: ${names}`);
+  }
+  const listed =
+    parts.length > 0
+      ? `list the columns you need (${parts.join('; ')})`
+      : 'list the columns you need';
+  throw new GateReject(
+    'blocked_construct',
+    `\`SELECT *\` is not allowed; ${listed} or use describe_table.`,
+  );
 }
 
 function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): Source[] {
@@ -730,7 +747,10 @@ function resolveColumnRef(n: Record<string, unknown>, ctx: ResolveCtx, scope: So
   }
 
   // Unqualified
-  if (scope.length !== 1) {
+  if (scope.length === 0) {
+    throw new GateReject('unknown_column', `no table in scope for column \`${colRaw}\``);
+  }
+  if (scope.length > 1) {
     throw new GateReject(
       'ambiguous_column',
       `Column \`${colRaw}\` is ambiguous. Qualify \`${colRaw}\` with its table alias, such as \`h.${colRaw}\`.`,
@@ -778,11 +798,18 @@ function assertNoInto(node: Record<string, unknown>): void {
   }
 }
 
-function assertNoForUpdate(node: Record<string, unknown>): void {
+function assertNoForClause(node: Record<string, unknown>): void {
   const forClause = node.for;
   if (!forClause) return;
   if (typeof forClause === 'object') {
     const f = forClause as Record<string, unknown>;
+    const type = typeof f.type === 'string' ? f.type.toUpperCase() : '';
+    if (type.includes('JSON')) {
+      throw new GateReject('blocked_construct', 'FOR JSON is not allowed');
+    }
+    if (type.includes('XML')) {
+      throw new GateReject('blocked_construct', 'FOR XML is not allowed');
+    }
     const text = JSON.stringify(f).toUpperCase();
     if (text.includes('UPDATE')) {
       throw new GateReject('blocked_construct', 'FOR UPDATE is not allowed');
