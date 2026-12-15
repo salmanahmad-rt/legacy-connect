@@ -85,7 +85,17 @@ function streamQuery(
       action();
     };
 
+    let recordsets = 0;
     request.on('recordset', (meta) => {
+      recordsets += 1;
+      if (recordsets > 1) {
+        // The gate allows one SELECT; a second result set means something slipped through.
+        settle(() => {
+          reject(new Error('The query returned more than one result set'));
+        });
+        request.cancel();
+        return;
+      }
       columns = columnNamesFromRecordset(meta);
     });
 

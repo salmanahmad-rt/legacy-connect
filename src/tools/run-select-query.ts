@@ -84,17 +84,14 @@ function fitResponseSize(
   maxResponseKb: number,
 ): { rows: unknown[][]; truncatedBySize: boolean } {
   const maxBytes = maxResponseKb * 1024;
-  if (Buffer.byteLength(JSON.stringify(rows), 'utf8') <= maxBytes) {
-    return { rows, truncatedBySize: false };
+  // Size of JSON.stringify(rows.slice(0, n)): two brackets, each row, and a comma between rows.
+  let bytes = 2;
+  for (let i = 0; i < rows.length; i++) {
+    const rowBytes = Buffer.byteLength(JSON.stringify(rows[i]), 'utf8') + (i > 0 ? 1 : 0);
+    if (bytes + rowBytes > maxBytes) return { rows: rows.slice(0, i), truncatedBySize: true };
+    bytes += rowBytes;
   }
-  const fitted = [...rows];
-  while (fitted.length > 0) {
-    fitted.pop();
-    if (Buffer.byteLength(JSON.stringify(fitted), 'utf8') <= maxBytes) {
-      return { rows: fitted, truncatedBySize: true };
-    }
-  }
-  return { rows: fitted, truncatedBySize: true };
+  return { rows, truncatedBySize: false };
 }
 
 function summaryText(
