@@ -64,7 +64,7 @@ const SAVED_QUERIES = [
     name: 'customers_by_name',
     description: 'Customers with a given first name',
     sql: 'SELECT c.CustomerID, c.FirstName, c.Phone FROM SalesLT.Customer AS c WHERE c.FirstName = @name',
-    params: { name: { type: 'string', maxLength: 50 } },
+    params: { name: { type: 'string', maxLength: 200 } },
   },
   {
     name: 'orders_between',
@@ -111,7 +111,7 @@ describe('saved-query parameter values', () => {
     expect(result.isError ?? false, JSON.stringify(result.content)).toBe(false);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.sql).toBe(SAVED_QUERIES[0]?.sql);
-    expect(calls[0]?.params).toEqual([{ name: 'name', type: 'string', value, maxLength: 50 }]);
+    expect(calls[0]?.params).toEqual([{ name: 'name', type: 'string', value, maxLength: 200 }]);
   });
 
   it('refuses an unknown saved query', async () => {

@@ -393,7 +393,7 @@ export const SAVED_QUERY_SQL_REJECTED = [
 ];
 
 /**
- * Parameter values for the saved query `customers_by_name` (name: string, maxLength 50) and
+ * Parameter values for the saved query `customers_by_name` (name: string, maxLength 200) and
  * `orders_between` (from: date, to: date, limit: int 1..100 default 20, status: int enum 1..6).
  * Each is [query, params] and must be refused before anything runs.
  */
@@ -413,7 +413,7 @@ export const INVALID_PARAM_VALUES: [string, Record<string, unknown>][] = [
   ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: 2 ** 31 }],
   ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: Number.NaN }],
   ['orders_between', { from: '2008-01-01', to: '2008-12-31', status: 7 }],
-  ['customers_by_name', { name: 'x'.repeat(51) }],
+  ['customers_by_name', { name: 'x'.repeat(201) }],
   // malformed dates, including injection payloads in a date
   ['orders_between', { from: '2008-02-30', to: '2008-12-31' }],
   ['orders_between', { from: '2008-13-01', to: '2008-12-31' }],

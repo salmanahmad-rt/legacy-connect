@@ -82,6 +82,7 @@ export function dbSchema(database: Partial<DbDatabase> = {}): DbSchema {
         col('Status', 'tinyint'),
         col('ShipToAddressID', 'int', true),
         col('CreditCardApprovalCode', 'varchar(15)', true),
+        col('TotalDue', 'money'),
       ],
       foreignKeys: [
         {

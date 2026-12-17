@@ -191,6 +191,7 @@ describe('schema tools', () => {
         'OrderDate',
         'Status',
         'ShipToAddressID',
+        'TotalDue',
       ]);
       expect(table.columns.find((c) => c.name === 'Status')?.description).toBe(
         '1=In process, 5=Shipped',
