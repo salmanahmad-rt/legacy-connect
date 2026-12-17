@@ -1,10 +1,6 @@
 import { z } from 'zod';
-import {
-  ConfigError,
-  type Config,
-  type SavedQueryConfig,
-  type SavedQueryParamSpec,
-} from './config.js';
+import { ConfigError, type Config, type SavedQueryConfig } from './config.js';
+import { paramZod } from './params.js';
 import type { QueryParam } from './query/executor.js';
 import { checkQuery, type GateResult } from './query/gate.js';
 import type { Catalog } from './schema/types.js';
@@ -17,9 +13,6 @@ export interface ApprovedSavedQuery {
   /** Parameter names in declaration order. */
   paramNames: string[];
 }
-
-const INT_MIN = -(2 ** 31);
-const INT_MAX = 2 ** 31 - 1;
 
 /**
  * Gate every saved query at startup. Throws ConfigError naming the query on failure.
@@ -47,108 +40,6 @@ export function approveSavedQueries(
     approved.set(query.name, { config: query, gate, paramNames });
   }
   return approved;
-}
-
-function isRealCalendarDate(ymd: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
-  if (!match) return false;
-  const y = Number(match[1]);
-  const m = Number(match[2]);
-  const d = Number(match[3]);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
-function isIsoDateTime(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(value)) return false;
-  if (!(value.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(value))) return false;
-  return Number.isFinite(Date.parse(value));
-}
-
-function paramZod(name: string, spec: SavedQueryParamSpec): z.ZodType {
-  const label = `Parameter \`${name}\``;
-  switch (spec.type) {
-    case 'string': {
-      const maxLength = spec.maxLength ?? 4000;
-      let schema: z.ZodType = z
-        .string({ error: `${label} must be a string` })
-        .max(maxLength, { error: `${label} must be at most ${String(maxLength)} characters` });
-      if (spec.enum) {
-        const allowed = new Set(spec.enum.map(String));
-        schema = (schema as z.ZodString).refine((v: string) => allowed.has(v), {
-          error: `${label} must be one of: ${[...allowed].join(', ')}`,
-        });
-      }
-      return schema;
-    }
-    case 'int': {
-      let schema = z
-        .number({ error: `${label} must be an integer` })
-        .refine((v) => Number.isInteger(v), { error: `${label} must be an integer` })
-        .refine((v) => v >= INT_MIN && v <= INT_MAX, {
-          error: `${label} must be between ${String(INT_MIN)} and ${String(INT_MAX)}`,
-        });
-      if (spec.min !== undefined) {
-        const min = spec.min;
-        schema = schema.refine((v) => v >= min, {
-          error: `${label} must be >= ${String(min)}`,
-        });
-      }
-      if (spec.max !== undefined) {
-        const max = spec.max;
-        schema = schema.refine((v) => v <= max, {
-          error: `${label} must be <= ${String(max)}`,
-        });
-      }
-      if (spec.enum) {
-        const allowed = new Set(spec.enum.filter((v): v is number => typeof v === 'number'));
-        schema = schema.refine((v) => allowed.has(v), {
-          error: `${label} must be one of: ${[...allowed].join(', ')}`,
-        });
-      }
-      return schema;
-    }
-    case 'number': {
-      let schema = z
-        .number({ error: `${label} must be a number` })
-        .refine((v) => Number.isFinite(v), { error: `${label} must be a finite number` });
-      if (spec.min !== undefined) {
-        const min = spec.min;
-        schema = schema.refine((v) => v >= min, {
-          error: `${label} must be >= ${String(min)}`,
-        });
-      }
-      if (spec.max !== undefined) {
-        const max = spec.max;
-        schema = schema.refine((v) => v <= max, {
-          error: `${label} must be <= ${String(max)}`,
-        });
-      }
-      if (spec.enum) {
-        const allowed = new Set(spec.enum.filter((v): v is number => typeof v === 'number'));
-        schema = schema.refine((v) => allowed.has(v), {
-          error: `${label} must be one of: ${[...allowed].join(', ')}`,
-        });
-      }
-      return schema;
-    }
-    case 'boolean':
-      return z.boolean({ error: `${label} must be true or false` });
-    case 'date':
-      return z
-        .string({ error: `${label} must be a date string YYYY-MM-DD` })
-        .refine((v) => isRealCalendarDate(v), {
-          error: `${label} must be a real calendar date as YYYY-MM-DD`,
-        })
-        .transform((v) => new Date(`${v}T00:00:00.000Z`));
-    case 'datetime':
-      return z
-        .string({ error: `${label} must be an ISO 8601 datetime with Z or an offset` })
-        .refine((v) => isIsoDateTime(v), {
-          error: `${label} must be an ISO 8601 datetime with Z or an offset`,
-        })
-        .transform((v) => new Date(v));
-  }
 }
 
 /** Build a strict zod object for the saved query's parameters. */

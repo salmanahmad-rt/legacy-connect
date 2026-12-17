@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { paramZod } from './params.js';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -105,44 +106,6 @@ export type ParamTypeName = (typeof PARAM_TYPES)[number];
 const QUERY_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const PARAM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
-const INT_MIN = -(2 ** 31);
-const INT_MAX = 2 ** 31 - 1;
-
-function defaultMatchesType(type: ParamTypeName, value: unknown): boolean {
-  switch (type) {
-    case 'string':
-      return typeof value === 'string';
-    case 'int':
-      return (
-        typeof value === 'number' && Number.isInteger(value) && value >= INT_MIN && value <= INT_MAX
-      );
-    case 'number':
-      return typeof value === 'number' && Number.isFinite(value);
-    case 'boolean':
-      return typeof value === 'boolean';
-    case 'date':
-      return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && isRealDate(value);
-    case 'datetime':
-      return typeof value === 'string' && isIsoDateTime(value);
-    default:
-      return false;
-  }
-}
-
-function isRealDate(ymd: string): boolean {
-  const [y, m, d] = ymd.split('-').map(Number);
-  if (y === undefined || m === undefined || d === undefined) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
-function isIsoDateTime(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(value)) return false;
-  if (!(value.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(value))) return false;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms);
-}
-
 const paramSpecObjectSchema = z
   .strictObject({
     type: z.enum(PARAM_TYPES),
@@ -209,50 +172,6 @@ const paramSpecObjectSchema = z
         }
       }
     }
-    if (spec.default !== undefined) {
-      if (!defaultMatchesType(type, spec.default)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['default'],
-          message: `default does not match type ${type}`,
-        });
-      } else {
-        if (typeof spec.default === 'number') {
-          if (spec.min !== undefined && spec.default < spec.min) {
-            ctx.addIssue({
-              code: 'custom',
-              path: ['default'],
-              message: `default is below min`,
-            });
-          }
-          if (spec.max !== undefined && spec.default > spec.max) {
-            ctx.addIssue({
-              code: 'custom',
-              path: ['default'],
-              message: `default is above max`,
-            });
-          }
-        }
-        if (spec.enum !== undefined && !spec.enum.includes(spec.default)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['default'],
-            message: `default is not in enum`,
-          });
-        }
-        if (
-          type === 'string' &&
-          typeof spec.default === 'string' &&
-          spec.default.length > (spec.maxLength ?? 4000)
-        ) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['default'],
-            message: `default exceeds maxLength`,
-          });
-        }
-      }
-    }
   });
 
 const paramSpecSchema = z.union([z.enum(PARAM_TYPES), paramSpecObjectSchema]);
@@ -269,25 +188,42 @@ const savedQuerySchema = z
   .superRefine((query, ctx) => {
     if (!query.params) return;
     const seenLower = new Map<string, string>();
-    for (const key of Object.keys(query.params)) {
+    for (const [key, rawSpec] of Object.entries(query.params)) {
       if (!PARAM_NAME_RE.test(key)) {
         ctx.addIssue({
           code: 'custom',
           path: ['params', key],
           message: `parameter name must match ^[A-Za-z_][A-Za-z0-9_]{0,63}$`,
         });
-        continue;
+      } else {
+        const lower = key.toLowerCase();
+        const prior = seenLower.get(lower);
+        if (prior !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['params', key],
+            message: `parameter name \`${key}\` differs only by case from \`${prior}\``,
+          });
+        } else {
+          seenLower.set(lower, key);
+        }
       }
-      const lower = key.toLowerCase();
-      const prior = seenLower.get(lower);
-      if (prior !== undefined) {
+      if (typeof rawSpec === 'string' || rawSpec.default === undefined) continue;
+      const forZod = {
+        type: rawSpec.type,
+        min: rawSpec.min,
+        max: rawSpec.max,
+        enum: rawSpec.enum as (string | number)[] | undefined,
+        maxLength: rawSpec.maxLength,
+      };
+      const parsed = paramZod(key, forZod).safeParse(rawSpec.default);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
         ctx.addIssue({
           code: 'custom',
-          path: ['params', key],
-          message: `parameter name \`${key}\` differs only by case from \`${prior}\``,
+          path: ['params', key, 'default'],
+          message: issue?.message ?? 'default does not match the parameter spec',
         });
-      } else {
-        seenLower.set(lower, key);
       }
     }
   });
