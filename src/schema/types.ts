@@ -31,7 +31,7 @@ export interface DbSchema {
   tables: DbTable[];
 }
 
-export type MaskType = 'last4' | 'email' | 'hash' | 'redact';
+export type MaskType = 'last4' | 'email' | 'hash' | 'redact' | 'pattern';
 
 export interface CatalogColumn {
   name: string;
@@ -39,6 +39,10 @@ export interface CatalogColumn {
   nullable: boolean;
   primaryKey: boolean;
   mask?: MaskType;
+  /** Present when mask is `pattern`. */
+  maskKeepFirst?: number;
+  /** Present when mask is `pattern`. */
+  maskKeepLast?: number;
   description?: string;
 }
 

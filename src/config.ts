@@ -9,8 +9,12 @@ export class ConfigError extends Error {
   }
 }
 
-const MASK_TYPES = ['last4', 'email', 'hash', 'redact'] as const;
-export type MaskType = (typeof MASK_TYPES)[number];
+const SIMPLE_MASKS = ['last4', 'email', 'hash', 'redact'] as const;
+export type SimpleMaskType = (typeof SIMPLE_MASKS)[number];
+export type MaskType = SimpleMaskType | 'pattern';
+
+export type ColumnMask =
+  { type: SimpleMaskType } | { type: 'pattern'; keepFirst: number; keepLast: number };
 
 const DEFAULT_LIMITS = {
   timeoutSeconds: 15,
@@ -47,7 +51,16 @@ const tableNameSchema = z
     error: 'must be Schema.Table (exactly two parts)',
   });
 
-const maskSchema = z.record(z.string(), z.enum(MASK_TYPES));
+const patternMaskSchema = z.strictObject({
+  pattern: z.strictObject({
+    keepFirst: z.number().int().min(0).max(8),
+    keepLast: z.number().int().min(0).max(8),
+  }),
+});
+
+const maskValueSchema = z.union([z.enum(SIMPLE_MASKS), patternMaskSchema]);
+
+const maskSchema = z.record(z.string(), maskValueSchema);
 
 const exposeEntrySchema = z
   .strictObject({
@@ -102,7 +115,7 @@ export interface ExposeEntry {
   table: string;
   columns: string[] | '*';
   hide?: string[];
-  mask?: Record<string, MaskType>;
+  mask?: Record<string, ColumnMask>;
 }
 
 export interface Config {
@@ -110,6 +123,15 @@ export interface Config {
   limits: { timeoutSeconds: number; maxRows: number; maxResponseKb: number };
   expose: ExposeEntry[];
   glossary: Record<string, string>;
+}
+
+function normalizeMask(value: z.infer<typeof maskValueSchema>): ColumnMask {
+  if (typeof value === 'string') return { type: value };
+  return {
+    type: 'pattern',
+    keepFirst: value.pattern.keepFirst,
+    keepLast: value.pattern.keepLast,
+  };
 }
 
 function validateCrossRules(raw: z.infer<typeof configSchema>): void {
@@ -182,7 +204,13 @@ export function parseConfig(raw: unknown): Config {
         columns: e.columns,
       };
       if (e.hide) entry.hide = e.hide;
-      if (e.mask) entry.mask = e.mask;
+      if (e.mask) {
+        const mask: Record<string, ColumnMask> = {};
+        for (const [col, value] of Object.entries(e.mask)) {
+          mask[col] = normalizeMask(value);
+        }
+        entry.mask = mask;
+      }
       return entry;
     }),
     glossary: parsed.data.glossary,
