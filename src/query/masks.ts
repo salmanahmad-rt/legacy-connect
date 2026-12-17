@@ -42,7 +42,8 @@ export function applyMask(value: unknown, column: CatalogColumn, hashKey: Buffer
       const keepFirst = column.maskKeepFirst ?? 0;
       const keepLast = column.maskKeepLast ?? 0;
       if (chars.length <= keepFirst + keepLast) return '****';
-      return `${chars.slice(0, keepFirst).join('')}****${chars.slice(-keepLast).join('')}`;
+      const tail = keepLast > 0 ? chars.slice(-keepLast).join('') : '';
+      return `${chars.slice(0, keepFirst).join('')}****${tail}`;
     }
     case 'hash': {
       const hex = createHmac('sha256', hashKey).update(input, 'utf8').digest('hex');

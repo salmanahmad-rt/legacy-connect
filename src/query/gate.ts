@@ -123,7 +123,7 @@ const ALLOW_MASKED: WalkOpts = { forbidMasked: false };
 function rejectMasked(canonical: string): never {
   throw new GateReject(
     'masked_column',
-    `Column \`${canonical}\` is masked; select it directly instead of using it in WHERE.`,
+    `Column \`${canonical}\` is masked; select it directly. It cannot be filtered, joined, sorted, grouped, compared or used in an expression.`,
   );
 }
 

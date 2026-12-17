@@ -54,6 +54,15 @@ describe('applyMask', () => {
     ).toBe('Hé😀****ld');
   });
 
+  it('keeps nothing from the end when keepLast is 0', () => {
+    expect(applyMask('abcdef', col('pattern', { maskKeepFirst: 2, maskKeepLast: 0 }), key)).toBe(
+      'ab****',
+    );
+    expect(applyMask('abcdef', col('pattern', { maskKeepFirst: 0, maskKeepLast: 0 }), key)).toBe(
+      '****',
+    );
+  });
+
   it('hashes with the instance key', () => {
     const out = applyMask('orlando0@adventure-works.com', col('hash'), key);
     expect(out).toMatch(/^h:[0-9a-f]{16}$/);
