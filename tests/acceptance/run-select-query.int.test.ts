@@ -107,6 +107,7 @@ describe('run_select_query on SQL Server', () => {
       ],
       rowCount: 3,
       truncated: false,
+      truncatedReasons: [],
     });
   });
 
@@ -118,7 +119,7 @@ describe('run_select_query on SQL Server', () => {
     expect(result.structuredContent).toMatchObject({
       rowCount: 5,
       truncated: true,
-      truncatedReason: 'max_rows',
+      truncatedReasons: ['max_rows'],
     });
     expect((result.structuredContent as { rows: unknown[] }).rows).toHaveLength(5);
     expect(Date.now() - started).toBeLessThan(10_000);
@@ -148,10 +149,10 @@ describe('run_select_query on SQL Server', () => {
     const out = result.structuredContent as {
       rows: unknown[];
       truncated: boolean;
-      truncatedReason: string;
+      truncatedReasons: string[];
     };
     expect(out.truncated).toBe(true);
-    expect(out.truncatedReason).toBe('max_response_size');
+    expect(out.truncatedReasons).toContain('max_response_size');
     expect(Buffer.byteLength(JSON.stringify(out.rows), 'utf8')).toBeLessThanOrEqual(1024);
   });
 

@@ -1,6 +1,6 @@
 import ParserModule from 'node-sql-parser';
 import { namesEqual } from '../schema/names.js';
-import type { Catalog } from '../schema/types.js';
+import type { Catalog, CatalogColumn } from '../schema/types.js';
 import {
   ALLOWED_FUNCTIONS,
   BLOCKED_TABLE_FUNCTIONS,
@@ -8,6 +8,7 @@ import {
   TYPE_FIRST_ARG_FUNCTIONS,
 } from './functions.js';
 import { lexicalPrecheck } from './lex.js';
+import { maskSpecKey } from './masks.js';
 
 /** Parser-shaped operators that appear as functions but are not callable builtins. */
 const STRUCTURAL_FUNCTIONS = new Set(['EXISTS']);
@@ -79,10 +80,16 @@ export type RejectCode =
   | 'cross_database'
   | 'unknown_table'
   | 'unknown_column'
-  | 'ambiguous_column';
+  | 'ambiguous_column'
+  | 'masked_column';
 
 export type GateResult =
-  | { ok: true; tables: string[]; columns: string[] }
+  | {
+      ok: true;
+      tables: string[];
+      columns: string[];
+      output: { name: string; masked: string | null }[];
+    }
   | { ok: false; code: RejectCode; message: string };
 
 class GateReject extends Error {
@@ -101,6 +108,35 @@ const SYSTEM_DATABASES = new Set(['master', 'msdb', 'tempdb', 'model']);
 interface ProjectedColumn {
   name: string;
   bases: string[];
+  /** Canonical Schema.Table.Column when this projection carries a mask. */
+  masked: string | null;
+}
+
+interface WalkOpts {
+  /** When true, any reference to a masked column is rejected. */
+  forbidMasked: boolean;
+}
+
+const FORBID_MASKED: WalkOpts = { forbidMasked: true };
+const ALLOW_MASKED: WalkOpts = { forbidMasked: false };
+
+function rejectMasked(canonical: string): never {
+  throw new GateReject(
+    'masked_column',
+    `Column \`${canonical}\` is masked; select it directly. It cannot be filtered, joined, sorted, grouped, compared or used in an expression.`,
+  );
+}
+
+/** Masked bases referenced anywhere must appear in a masked top-level output column. */
+function assertMaskedColumnsReachResult(projected: ProjectedColumn[], ctx: ResolveCtx): void {
+  for (const col of ctx.columns) {
+    const catalogCol = findCatalogColumn(ctx.catalog, col);
+    if (!catalogCol?.mask) continue;
+    const reaches = projected.some(
+      (p) => p.masked === col || (p.masked !== null && p.bases.includes(col)),
+    );
+    if (!reaches) rejectMasked(col);
+  }
 }
 
 interface Source {
@@ -133,6 +169,32 @@ function parseError(): GateResult {
   };
 }
 
+/**
+ * node-sql-parser's Transact-SQL dialect does not accept INTERSECT/EXCEPT.
+ * Reject them closed; if a masked column name appears, use masked_column.
+ */
+function rejectUnparsedSetOp(sql: string, catalog: Catalog): GateResult | null {
+  if (!/\bINTERSECT\b/i.test(sql) && !/\bEXCEPT\b/i.test(sql)) return null;
+  for (const table of catalog.tables) {
+    for (const col of table.columns) {
+      if (!col.mask) continue;
+      const escaped = col.name.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(^|[^\\w])${escaped}([^\\w]|$)`, 'i').test(sql)) {
+        return {
+          ok: false,
+          code: 'masked_column',
+          message: `Column \`${table.name}.${col.name}\` is masked; select it directly instead of using it in WHERE.`,
+        };
+      }
+    }
+  }
+  return {
+    ok: false,
+    code: 'blocked_construct',
+    message: 'INTERSECT and EXCEPT are not allowed',
+  };
+}
+
 export function checkQuery(sql: string, catalog: Catalog): GateResult {
   try {
     const lex = lexicalPrecheck(sql);
@@ -150,6 +212,9 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
           message: '`SELECT *` is not allowed; list the columns you need or use describe_table.',
         };
       }
+      // Transact-SQL INTERSECT/EXCEPT are not parsed by node-sql-parser; fail closed.
+      const setOpReject = rejectUnparsedSetOp(sql, catalog);
+      if (setOpReject) return setOpReject;
       return parseError();
     }
 
@@ -193,12 +258,14 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
       ctes: new Map(),
     };
 
-    checkSelect(stmt, ctx, []);
+    const projected = checkSelect(stmt, ctx, []);
+    assertMaskedColumnsReachResult(projected, ctx);
 
     return {
       ok: true,
       tables: [...ctx.tables].sort(),
       columns: [...ctx.columns].sort(),
+      output: projected.map((p) => ({ name: p.name, masked: p.masked })),
     };
   } catch (error) {
     if (error instanceof GateReject) {
@@ -240,8 +307,8 @@ function checkSelect(
       if (Array.isArray(colList) && colList.length > 0) {
         columns = colList.map((c, i) => {
           const n = columnNameOf(c);
-          const base = projected[i] ?? { name: n, bases: [] };
-          return { name: n, bases: base.bases };
+          const base = projected[i] ?? { name: n, bases: [], masked: null };
+          return { name: n, bases: base.bases, masked: base.masked };
         });
       }
       localCtes.set(nameKey(name, ctx.catalog.caseSensitive), { name, columns });
@@ -274,9 +341,8 @@ function checkSelect(
         }
         rejectStarProjection(targets);
       }
-      const bases = walkExpr(expr, ctx, scope);
       const name = alias ?? (expr ? defaultOutputName(expr) : 'col');
-      const proj = { name, bases };
+      const proj = projectSelectItem(expr, name, ctx, scope);
       projected.push(proj);
       if (alias) {
         selectAliases.set(nameKey(alias, ctx.catalog.caseSensitive), proj);
@@ -284,22 +350,145 @@ function checkSelect(
     }
   }
 
-  walkExpr(node.where, ctx, scope);
+  if (isDistinctSelect(node)) {
+    const masked = projected.find((p) => p.masked);
+    if (masked?.masked) rejectMasked(masked.masked);
+  }
+
+  walkExpr(node.where, ctx, scope, FORBID_MASKED);
   walkGroupBy(node.groupby, ctx, scope);
-  walkExpr(node.having, ctx, scope);
-  walkOrderBy(node.orderby, ctx, scope, selectAliases);
-  walkExpr(node.limit, ctx, scope);
-  walkExpr(node.top, ctx, scope);
+  walkExpr(node.having, ctx, scope, FORBID_MASKED);
+  walkOrderBy(node.orderby, ctx, scope, selectAliases, projected);
+  walkExpr(node.limit, ctx, scope, FORBID_MASKED);
+  walkExpr(node.top, ctx, scope, FORBID_MASKED);
 
   // UNION / set ops
   if (node._next && typeof node._next === 'object') {
     if (!node.set_op) {
       throw new GateReject('multiple_statements', 'Only one statement is allowed');
     }
-    checkSelect(node._next as Record<string, unknown>, ctx, enclosing);
+    const right = checkSelect(node._next as Record<string, unknown>, ctx, enclosing);
+    const setOp = typeof node.set_op === 'string' ? node.set_op : 'union';
+    return mergeSetOp(projected, right, setOp, ctx.catalog);
   }
 
   return projected;
+}
+
+function isDistinctSelect(node: Record<string, unknown>): boolean {
+  const distinct = node.distinct;
+  if (distinct == null || distinct === false) return false;
+  if (typeof distinct === 'string') return distinct.toUpperCase() === 'DISTINCT';
+  return true;
+}
+
+function projectSelectItem(
+  expr: Record<string, unknown> | undefined,
+  name: string,
+  ctx: ResolveCtx,
+  scope: Source[],
+): ProjectedColumn {
+  if (!expr) return { name, bases: [], masked: null };
+
+  if (isPlainColumnExpr(expr)) {
+    const resolved =
+      expr.type === 'double_quote_string'
+        ? resolveColumnRef(
+            { type: 'column_ref', table: null, column: asString(expr.value) },
+            ctx,
+            scope,
+            ALLOW_MASKED,
+          )
+        : resolveColumnRef(expr, ctx, scope, ALLOW_MASKED);
+    return { name, bases: resolved.bases, masked: resolved.masked };
+  }
+
+  if (isSubqueryExpr(expr)) {
+    const innerAst = (expr.type === 'select' ? expr : expr.ast) as Record<string, unknown>;
+    const inner = checkSelect(innerAst, ctx, scope);
+    if (inner.length === 1) {
+      const only = inner[0] ?? { name, bases: [], masked: null };
+      return { name, bases: only.bases, masked: only.masked };
+    }
+    const masked = inner.find((p) => p.masked);
+    if (masked?.masked) rejectMasked(masked.masked);
+    return { name, bases: flattenBases(inner), masked: null };
+  }
+
+  const bases = walkExpr(expr, ctx, scope, FORBID_MASKED);
+  return { name, bases, masked: null };
+}
+
+function isPlainColumnExpr(expr: Record<string, unknown>): boolean {
+  if (expr.type === 'double_quote_string') return true;
+  if (expr.type !== 'column_ref') return false;
+  return columnNameOf(expr.column) !== '*';
+}
+
+function isSubqueryExpr(expr: Record<string, unknown>): boolean {
+  if (expr.type === 'select') return true;
+  if (expr.ast && typeof expr.ast === 'object') {
+    const inner = expr.ast as Record<string, unknown>;
+    return inner.type === 'select';
+  }
+  return false;
+}
+
+function mergeSetOp(
+  left: ProjectedColumn[],
+  right: ProjectedColumn[],
+  setOp: string,
+  catalog: Catalog,
+): ProjectedColumn[] {
+  const op = setOp.toLowerCase().replaceAll(/\s+/g, ' ').trim();
+  if (op === 'union all') {
+    const len = Math.max(left.length, right.length);
+    for (let i = 0; i < len; i++) {
+      const l = left[i];
+      const r = right[i];
+      const leftSpec = l?.masked ? maskSpecForCanonical(catalog, l.masked) : null;
+      const rightSpec = r?.masked ? maskSpecForCanonical(catalog, r.masked) : null;
+      if (leftSpec !== rightSpec) {
+        const canonical = l?.masked ?? r?.masked;
+        if (canonical) rejectMasked(canonical);
+        throw new GateReject(
+          'masked_column',
+          'UNION ALL branches must use the same mask on each corresponding column.',
+        );
+      }
+    }
+    return left.map((p, i) => ({
+      name: p.name,
+      bases: [...p.bases, ...(right[i]?.bases ?? [])],
+      masked: p.masked,
+    }));
+  }
+
+  // UNION, INTERSECT, EXCEPT compare values — masked columns are not allowed.
+  for (const side of [left, right]) {
+    const masked = side.find((p) => p.masked);
+    if (masked?.masked) rejectMasked(masked.masked);
+  }
+  return left.map((p, i) => ({
+    name: p.name,
+    bases: [...p.bases, ...(right[i]?.bases ?? [])],
+    masked: null,
+  }));
+}
+
+function maskSpecForCanonical(catalog: Catalog, canonical: string): string | null {
+  const col = findCatalogColumn(catalog, canonical);
+  return col ? maskSpecKey(col) : canonical;
+}
+
+function findCatalogColumn(catalog: Catalog, canonical: string): CatalogColumn | null {
+  const lastDot = canonical.lastIndexOf('.');
+  if (lastDot <= 0) return null;
+  const tableName = canonical.slice(0, lastDot);
+  const columnName = canonical.slice(lastDot + 1);
+  const table = catalog.tables.find((t) => namesEqual(t.name, tableName, catalog.caseSensitive));
+  if (!table) return null;
+  return table.columns.find((c) => namesEqual(c.name, columnName, catalog.caseSensitive)) ?? null;
 }
 
 function starTableQualifier(expr: Record<string, unknown>): string | null {
@@ -344,7 +533,7 @@ function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): 
         checkFunction(expr, true);
         const as = aliasName(f.as) ?? 'derived';
         const src: Source = { qualifier: as, extraQualifiers: [], columns: [] };
-        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src]);
+        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], FORBID_MASKED);
         sources.push(src);
         continue;
       }
@@ -356,14 +545,14 @@ function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): 
           throw new GateReject('parse_error', 'Derived tables must have an alias');
         }
         const src: Source = { qualifier: as, extraQualifiers: [], columns: projected };
-        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src]);
+        if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], FORBID_MASKED);
         sources.push(src);
         continue;
       }
       throw new GateReject('blocked_construct', 'Unsupported FROM item');
     }
     const src = resolveTableRef(f, ctx);
-    if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src]);
+    if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], FORBID_MASKED);
     sources.push(src);
   }
   return sources;
@@ -447,10 +636,14 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
   }
 
   ctx.tables.add(catalogTable.name);
-  const columns: ProjectedColumn[] = catalogTable.columns.map((c) => ({
-    name: c.name,
-    bases: [`${catalogTable.name}.${c.name}`],
-  }));
+  const columns: ProjectedColumn[] = catalogTable.columns.map((c) => {
+    const qualified = `${catalogTable.name}.${c.name}`;
+    return {
+      name: c.name,
+      bases: [qualified],
+      masked: c.mask ? qualified : null,
+    };
+  });
 
   const extraQualifiers: string[] = [];
   if (!as) {
@@ -469,15 +662,15 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
 function walkGroupBy(groupby: unknown, ctx: ResolveCtx, scope: Source[]): void {
   if (!groupby) return;
   if (Array.isArray(groupby)) {
-    for (const g of groupby) walkExpr(g, ctx, scope);
+    for (const g of groupby) walkExpr(g, ctx, scope, FORBID_MASKED);
     return;
   }
   if (typeof groupby === 'object') {
     const g = groupby as Record<string, unknown>;
     if (Array.isArray(g.columns)) {
-      for (const c of g.columns) walkExpr(c, ctx, scope);
+      for (const c of g.columns) walkExpr(c, ctx, scope, FORBID_MASKED);
     } else {
-      walkExpr(g, ctx, scope);
+      walkExpr(g, ctx, scope, FORBID_MASKED);
     }
   }
 }
@@ -485,17 +678,28 @@ function walkGroupBy(groupby: unknown, ctx: ResolveCtx, scope: Source[]): void {
 /**
  * Select-list aliases apply only when the ORDER BY item is itself a bare
  * unqualified column / double-quoted identifier. Deeper uses resolve as columns.
+ * Ordinals (`ORDER BY 2`) refer to the select-list position.
  */
 function walkOrderBy(
   orderby: unknown,
   ctx: ResolveCtx,
   scope: Source[],
   aliases: Map<string, ProjectedColumn>,
+  projected: ProjectedColumn[],
 ): void {
   if (!Array.isArray(orderby)) return;
   for (const item of orderby) {
     if (!item || typeof item !== 'object') continue;
     const expr = (item as Record<string, unknown>).expr;
+    if (isOrderByOrdinal(expr)) {
+      const ordinal = Number((expr as Record<string, unknown>).value);
+      const hit = projected[ordinal - 1];
+      if (hit) {
+        if (hit.masked) rejectMasked(hit.masked);
+        for (const b of hit.bases) ctx.columns.add(b);
+      }
+      continue;
+    }
     if (isBareOrderByAliasExpr(expr)) {
       const colRaw =
         (expr as Record<string, unknown>).type === 'double_quote_string'
@@ -503,12 +707,20 @@ function walkOrderBy(
           : columnNameOf((expr as Record<string, unknown>).column);
       const hit = aliases.get(nameKey(colRaw, ctx.catalog.caseSensitive));
       if (hit) {
+        if (hit.masked) rejectMasked(hit.masked);
         for (const b of hit.bases) ctx.columns.add(b);
         continue;
       }
     }
-    walkExpr(expr, ctx, scope);
+    walkExpr(expr, ctx, scope, FORBID_MASKED);
   }
+}
+
+function isOrderByOrdinal(expr: unknown): boolean {
+  if (!expr || typeof expr !== 'object') return false;
+  const n = expr as Record<string, unknown>;
+  if (n.type !== 'number') return false;
+  return typeof n.value === 'number' && Number.isInteger(n.value) && n.value >= 1;
 }
 
 function isBareOrderByAliasExpr(expr: unknown): boolean {
@@ -522,11 +734,11 @@ function isBareOrderByAliasExpr(expr: unknown): boolean {
   return (table == null || table === '') && schema == null && db == null;
 }
 
-function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
+function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[], opts: WalkOpts): string[] {
   if (node == null) return [];
   if (Array.isArray(node)) {
     const all: string[] = [];
-    for (const n of node) all.push(...walkExpr(n, ctx, scope));
+    for (const n of node) all.push(...walkExpr(n, ctx, scope, opts));
     return all;
   }
   if (typeof node !== 'object') return [];
@@ -537,7 +749,7 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
   if (n.ast && typeof n.ast === 'object' && type !== 'select') {
     const inner = n.ast as Record<string, unknown>;
     if (inner.type === 'select') {
-      return flattenBases(checkSelect(inner, ctx, scope));
+      return walkSubquerySelect(inner, ctx, scope, opts);
     }
     const innerType = typeof inner.type === 'string' ? inner.type : 'unknown';
     throw new GateReject('blocked_construct', `Unsupported construct \`${innerType}\``);
@@ -545,7 +757,7 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
 
   if (type === null) {
     // Untyped containers (TOP, partition wrappers): walk children only.
-    return walkUntypedContainer(n, ctx, scope);
+    return walkUntypedContainer(n, ctx, scope, opts);
   }
 
   if (!KNOWN_EXPR_TYPES.has(type)) {
@@ -553,7 +765,7 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
   }
 
   if (type === 'select') {
-    return flattenBases(checkSelect(n, ctx, scope));
+    return walkSubquerySelect(n, ctx, scope, opts);
   }
 
   if (LITERAL_TYPES.has(type)) {
@@ -561,7 +773,7 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
   }
 
   if (type === 'column_ref') {
-    return resolveColumnRef(n, ctx, scope);
+    return resolveColumnRef(n, ctx, scope, opts).bases;
   }
 
   if (type === 'double_quote_string') {
@@ -570,25 +782,26 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
       { type: 'column_ref', table: null, column: asString(n.value) },
       ctx,
       scope,
-    );
+      opts,
+    ).bases;
   }
 
   if (type === 'function' || type === 'aggr_func') {
-    return walkFunction(n, ctx, scope);
+    return walkFunction(n, ctx, scope, opts);
   }
 
   if (type === 'cast') {
-    return walkExpr(n.expr, ctx, scope);
+    return walkExpr(n.expr, ctx, scope, opts);
   }
 
   if (type === 'case' || type === 'when' || type === 'else') {
     const bases: string[] = [];
-    bases.push(...walkExpr(n.expr, ctx, scope));
-    bases.push(...walkExpr(n.cond, ctx, scope));
-    bases.push(...walkExpr(n.result, ctx, scope));
+    bases.push(...walkExpr(n.expr, ctx, scope, opts));
+    bases.push(...walkExpr(n.cond, ctx, scope, opts));
+    bases.push(...walkExpr(n.result, ctx, scope, opts));
     if (Array.isArray(n.args)) {
       for (const arm of n.args) {
-        bases.push(...walkExpr(arm, ctx, scope));
+        bases.push(...walkExpr(arm, ctx, scope, opts));
       }
     }
     return bases;
@@ -596,37 +809,53 @@ function walkExpr(node: unknown, ctx: ResolveCtx, scope: Source[]): string[] {
 
   if (type === 'binary_expr' || type === 'unary_expr') {
     return [
-      ...walkExpr(n.left, ctx, scope),
-      ...walkExpr(n.right, ctx, scope),
-      ...walkExpr(n.expr, ctx, scope),
+      ...walkExpr(n.left, ctx, scope, opts),
+      ...walkExpr(n.right, ctx, scope, opts),
+      ...walkExpr(n.expr, ctx, scope, opts),
     ];
   }
 
   if (type === 'expr_list') {
-    return walkExpr(n.value, ctx, scope);
+    return walkExpr(n.value, ctx, scope, opts);
   }
 
   if (type === 'window') {
     return [
-      ...walkExpr(n.as_window_specification, ctx, scope),
-      ...walkExpr(n.window_specification, ctx, scope),
-      ...walkExpr(n.partitionby, ctx, scope),
-      ...walkExpr(n.orderby, ctx, scope),
+      ...walkExpr(n.as_window_specification, ctx, scope, opts),
+      ...walkExpr(n.window_specification, ctx, scope, opts),
+      ...walkExpr(n.partitionby, ctx, scope, opts),
+      ...walkExpr(n.orderby, ctx, scope, opts),
     ];
   }
 
   // ORDER BY direction nodes inside OVER (…)
   if (type === 'ASC' || type === 'DESC') {
-    return walkExpr(n.expr, ctx, scope);
+    return walkExpr(n.expr, ctx, scope, opts);
   }
 
   throw new GateReject('blocked_construct', `Unsupported construct \`${type}\``);
+}
+
+/** Subqueries in expressions (EXISTS/IN/comparisons) may not project masked columns. */
+function walkSubquerySelect(
+  inner: Record<string, unknown>,
+  ctx: ResolveCtx,
+  scope: Source[],
+  opts: WalkOpts,
+): string[] {
+  const projected = checkSelect(inner, ctx, scope);
+  if (opts.forbidMasked) {
+    const masked = projected.find((p) => p.masked);
+    if (masked?.masked) rejectMasked(masked.masked);
+  }
+  return flattenBases(projected);
 }
 
 function walkUntypedContainer(
   n: Record<string, unknown>,
   ctx: ResolveCtx,
   scope: Source[],
+  opts: WalkOpts,
 ): string[] {
   const bases: string[] = [];
   for (const [key, value] of Object.entries(n)) {
@@ -643,12 +872,17 @@ function walkUntypedContainer(
     if (key === 'table_hint') {
       throw new GateReject('blocked_construct', 'Table hints (`WITH (...)`) are not allowed');
     }
-    bases.push(...walkExpr(value, ctx, scope));
+    bases.push(...walkExpr(value, ctx, scope, opts));
   }
   return bases;
 }
 
-function walkFunction(n: Record<string, unknown>, ctx: ResolveCtx, scope: Source[]): string[] {
+function walkFunction(
+  n: Record<string, unknown>,
+  ctx: ResolveCtx,
+  scope: Source[],
+  opts: WalkOpts,
+): string[] {
   const fname = functionName(n).toUpperCase();
   if (!STRUCTURAL_FUNCTIONS.has(fname)) {
     checkFunction(n, false);
@@ -677,11 +911,11 @@ function walkFunction(n: Record<string, unknown>, ctx: ResolveCtx, scope: Source
           `Function \`${fname}\` first argument must be a data type`,
         );
       }
-      bases.push(...walkExpr(arg, ctx, scope));
+      bases.push(...walkExpr(arg, ctx, scope, opts));
     });
   }
-  if (n.over) walkExpr(n.over, ctx, scope);
-  if (n.within_group) walkExpr(n.within_group, ctx, scope);
+  if (n.over) walkExpr(n.over, ctx, scope, opts);
+  if (n.within_group) walkExpr(n.within_group, ctx, scope, opts);
   return bases;
 }
 
@@ -723,11 +957,21 @@ function checkFunction(n: Record<string, unknown>, inFrom: boolean): void {
   }
 }
 
-function resolveColumnRef(n: Record<string, unknown>, ctx: ResolveCtx, scope: Source[]): string[] {
+interface ResolvedColumn {
+  bases: string[];
+  masked: string | null;
+}
+
+function resolveColumnRef(
+  n: Record<string, unknown>,
+  ctx: ResolveCtx,
+  scope: Source[],
+  opts: WalkOpts,
+): ResolvedColumn {
   const colRaw = columnNameOf(n.column ?? n);
   if (colRaw === '*') {
     // Should be handled by select list; COUNT(*) uses type star
-    return [];
+    return { bases: [], masked: null };
   }
 
   const tableQual = n.table != null && n.table !== '' ? asString(n.table) : null;
@@ -743,7 +987,7 @@ function resolveColumnRef(n: Record<string, unknown>, ctx: ResolveCtx, scope: So
         `Column \`${formatUserColumn(dbQual, schemaQual, tableQual, colRaw)}\` is not available`,
       );
     }
-    return pickColumnFromSources(matches, colRaw, ctx, schemaQual, tableQual);
+    return pickColumnFromSources(matches, colRaw, ctx, schemaQual, tableQual, opts);
   }
 
   // Unqualified
@@ -756,7 +1000,7 @@ function resolveColumnRef(n: Record<string, unknown>, ctx: ResolveCtx, scope: So
       `Column \`${colRaw}\` is ambiguous. Qualify \`${colRaw}\` with its table alias, such as \`h.${colRaw}\`.`,
     );
   }
-  return pickColumnFromSources(scope, colRaw, ctx, null, null);
+  return pickColumnFromSources(scope, colRaw, ctx, null, null, opts);
 }
 
 function pickColumnFromSources(
@@ -765,12 +1009,14 @@ function pickColumnFromSources(
   ctx: ResolveCtx,
   schemaQual: string | null,
   tableQual: string | null,
-): string[] {
+  opts: WalkOpts,
+): ResolvedColumn {
   for (const src of sources) {
     const col = src.columns.find((c) => namesEqual(c.name, colRaw, ctx.catalog.caseSensitive));
     if (col) {
+      if (opts.forbidMasked && col.masked) rejectMasked(col.masked);
       for (const b of col.bases) ctx.columns.add(b);
-      return col.bases;
+      return { bases: col.bases, masked: col.masked };
     }
   }
   const tableLabel =

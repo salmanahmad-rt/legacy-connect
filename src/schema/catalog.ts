@@ -1,4 +1,4 @@
-import { ConfigError, type Config, type MaskType } from '../config.js';
+import { ConfigError, type ColumnMask, type Config } from '../config.js';
 import { caseSensitiveFromCollation, namesEqual } from './names.js';
 import type {
   Catalog,
@@ -7,6 +7,7 @@ import type {
   CatalogTable,
   DbSchema,
   DbTable,
+  MaskType,
 } from './types.js';
 
 function splitTableName(qualified: string): { schema: string; name: string } {
@@ -53,13 +54,13 @@ function resolveVisibleColumns(
   dbTable: DbTable,
   exposeIndex: number,
   caseSensitive: boolean,
-): { columns: CatalogColumn[]; masks: Map<string, MaskType>; hidden: Set<string> } {
+): { columns: CatalogColumn[]; masks: Map<string, ColumnMask>; hidden: Set<string> } {
   const entry = config.expose[exposeIndex];
   if (!entry) throw new ConfigError(`expose[${String(exposeIndex)}] is missing`);
 
   const hiddenNames = entry.hide ?? [];
   const hidden = new Set(hiddenNames.map((h) => (caseSensitive ? h : h.toLowerCase())));
-  const masks = new Map<string, MaskType>();
+  const masks = new Map<string, ColumnMask>();
   if (entry.mask) {
     for (const [col, kind] of Object.entries(entry.mask)) {
       masks.set(caseSensitive ? col : col.toLowerCase(), kind);
@@ -134,7 +135,14 @@ function resolveVisibleColumns(
       nullable: col.nullable,
       primaryKey: pk.has(maskKey),
     };
-    if (mask) out.mask = mask;
+    if (mask) {
+      const kind: MaskType = mask.type;
+      out.mask = kind;
+      if (mask.type === 'pattern') {
+        out.maskKeepFirst = mask.keepFirst;
+        out.maskKeepLast = mask.keepLast;
+      }
+    }
     if (description) out.description = description;
     return out;
   });

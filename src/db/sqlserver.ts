@@ -1,11 +1,23 @@
 import mssql from 'mssql';
 import {
+  QueryFailedError,
   QueryTimeoutError,
   type QueryExecutor,
   type QueryLimits,
   type QueryRows,
 } from '../query/executor.js';
 import type { DbColumn, DbDatabase, DbForeignKey, DbSchema, DbTable } from '../schema/types.js';
+
+function toQueryFailedError(error: unknown): QueryFailedError {
+  if (error instanceof QueryFailedError) return error;
+  const message = error instanceof Error ? error.message : 'Query failed';
+  let number: number | null = null;
+  if (typeof error === 'object' && error !== null && 'number' in error) {
+    const n = (error as { number?: unknown }).number;
+    if (typeof n === 'number' && Number.isFinite(n)) number = n;
+  }
+  return new QueryFailedError(message, number);
+}
 
 export interface SqlServerPool {
   permissions(): Promise<string[]>;
@@ -125,7 +137,7 @@ function streamQuery(
           reject(new QueryTimeoutError());
           return;
         }
-        reject(error instanceof Error ? error : new Error('Query failed'));
+        reject(toQueryFailedError(error));
       });
     });
 
@@ -144,7 +156,7 @@ function streamQuery(
           reject(new QueryTimeoutError());
           return;
         }
-        reject(error instanceof Error ? error : new Error('Query failed'));
+        reject(toQueryFailedError(error));
       });
     });
   });

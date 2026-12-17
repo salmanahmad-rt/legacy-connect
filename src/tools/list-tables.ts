@@ -32,10 +32,7 @@ export function registerListTables(server: McpServer, catalog: Catalog): void {
         if (t.description) row.description = t.description;
         return row;
       });
-      return toolTextResult(
-        `Available tables (${String(tables.length)}): ${tables.map((t) => t.name).join(', ')}`,
-        { tables },
-      );
+      return toolTextResult({ tables });
     },
   );
 }
