@@ -103,12 +103,14 @@ describe('createServer', () => {
     expect(c.getServerCapabilities()?.tools).toBeDefined();
   });
 
-  it('lists the schema tools and run_select_query', async () => {
+  it('lists the schema tools and query tools', async () => {
     const c = await connect();
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       'describe_table',
+      'list_saved_queries',
       'list_tables',
+      'run_saved_query',
       'run_select_query',
       'search_schema',
     ]);

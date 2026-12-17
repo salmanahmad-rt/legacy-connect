@@ -68,7 +68,7 @@ describe('running an approved query', () => {
     const sql =
       'select  c.CustomerID, c.[FirstName]\n  FROM [SalesLT].[Customer] AS c -- note\n WHERE c.CustomerID < 3 ;';
     output(await run(client, sql));
-    expect(calls).toEqual([{ sql, limits: { timeoutMs: 15_000, maxRows: 200 } }]);
+    expect(calls).toEqual([{ sql, limits: { timeoutMs: 15_000, maxRows: 200 }, params: [] }]);
   });
 
   it('passes limits from the config', async () => {

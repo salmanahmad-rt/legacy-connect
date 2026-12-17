@@ -2,7 +2,7 @@
 
 Legacy Connect is an MCP server that gives Claude read-only access to existing SQL Server and MySQL/MariaDB databases. You run it on your own infrastructure, next to the database, and you decide exactly which tables and columns Claude can see.
 
-> **Status: pre-release.** Phase 1c-i is in place: validated config, a SQL Server adapter, a startup permission check, the schema tools, the SELECT parser gate, `run_select_query` with row/timeout/size limits, and output masking. The audit log and saved queries arrive next. Don't use it against production data yet.
+> **Status: pre-release.** Phase 1c-ii is in place: validated config, a SQL Server adapter, a startup permission check, the schema tools, the SELECT parser gate, `run_select_query` with row/timeout/size limits, output masking, and saved queries with typed bound parameters. The audit log arrives next. Don't use it against production data yet.
 
 ## What it will do
 
@@ -27,6 +27,8 @@ Each layer holds even if the one above it fails:
 ## Query rules
 
 The parser gate used by `run_select_query` accepts a single SQL Server `SELECT`, including CTEs, joins, subqueries, `UNION`, and a fixed allowlist of built-in functions. It rejects multiple statements, non-`SELECT` statements, `SELECT INTO`, table hints, `OPTION` clauses, variables, system catalogs, cross-database and linked-server names, and any table or column that is not exposed. `SELECT *` and `t.*` are rejected (list the columns you need, or call `describe_table`). `FOR JSON` and `FOR XML` are blocked because they pack the whole result into one value. Identifier matching follows the database collation; double-quoted names are treated as identifiers (`QUOTED_IDENTIFIER ON`). Errors name what was typed and never reveal hidden objects. When more than one table is in scope (a join, or a subquery inside another query), every column must be qualified with its table or alias, for example `h.Status`.
+
+Saved-query SQL may use declared `@name` parameters as **values only** (never as table names, aliases, or qualifiers). Parameter values are bound through the driver — never interpolated into the SQL text. `TOP (@x)` and `OFFSET @x` do not parse in this dialect and are rejected.
 
 ### Masking
 
@@ -62,7 +64,7 @@ Point the CLI at a YAML file:
 legacy-connect --config examples/adventureworks.yaml
 ```
 
-Top-level keys: `database`, `limits` (optional), `expose`, and `glossary`. The connection string comes from an environment variable named in `database.connectionStringEnv` (never from the YAML file).
+Top-level keys: `database`, `limits` (optional), `expose`, `glossary`, and `savedQueries` (optional). The connection string comes from an environment variable named in `database.connectionStringEnv` (never from the YAML file).
 
 ```yaml
 database:
@@ -77,7 +79,44 @@ expose:
     hide: [CreditCardApprovalCode]
 glossary:
   SalesLT.SalesOrderHeader: One row per customer order.
+savedQueries:
+  - name: customers_by_name
+    description: Customers with a given first name
+    sql: >
+      SELECT c.CustomerID, c.FirstName, c.EmailAddress, c.Phone
+      FROM SalesLT.Customer AS c
+      WHERE c.FirstName = @name
+    params:
+      name: { type: string, maxLength: 50, description: First name, exact match }
+  - name: orders_between
+    description: Orders placed in a date range
+    sql: >
+      SELECT h.SalesOrderID, h.OrderDate, h.TotalDue
+      FROM SalesLT.SalesOrderHeader AS h
+      WHERE h.OrderDate BETWEEN @from AND @to
+        AND h.TotalDue > @minTotal
+        AND h.Status = @status
+    params:
+      from: date
+      to: { type: datetime }
+      minTotal: { type: number, min: 0, default: 0 }
+      status: { type: int, enum: [1, 2, 3, 4, 5, 6], default: 5 }
 ```
+
+### Saved queries
+
+Each entry is `{ name, description, sql, params? }`. Query names match `^[a-z][a-z0-9_]{0,63}$` and must be unique. Parameter names match `^[A-Za-z_][A-Za-z0-9_]{0,63}$` (case-sensitive; no two names that differ only by case).
+
+A parameter spec is a type name (`string`, `int`, `number`, `date`, `datetime`, `boolean`) or an object `{ type, description?, default?, min?, max?, enum?, maxLength? }`:
+
+| Rule          | Detail                                                                   |
+| ------------- | ------------------------------------------------------------------------ |
+| `min` / `max` | Only on `int` and `number`, with `min <= max`                            |
+| `maxLength`   | Only on `string`, 1–4000 (runtime default 4000 when omitted)             |
+| `enum`        | Only on `string`, `int`, and `number`; non-empty; members match the type |
+| `default`     | Must itself pass the spec; parameters without a default are required     |
+
+Every saved query is checked through the same parser gate at startup (with its declared parameters). A bad query or an unused declared parameter refuses to start. `list_saved_queries` returns names, descriptions and parameter specs (not SQL). `run_saved_query` validates arguments with a strict schema, then runs the configured SQL with typed bindings.
 
 See `examples/adventureworks.yaml` for a fuller sample.
 
