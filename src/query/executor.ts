@@ -9,7 +9,21 @@ export interface QueryRows {
   truncated: boolean;
 }
 
-export type QueryExecutor = (sql: string, limits: QueryLimits) => Promise<QueryRows>;
+export type ParamType = 'string' | 'int' | 'number' | 'date' | 'datetime' | 'boolean';
+
+export interface QueryParam {
+  name: string;
+  type: ParamType;
+  value: string | number | boolean | Date;
+  /** Set for `string` only. */
+  maxLength?: number;
+}
+
+export type QueryExecutor = (
+  sql: string,
+  limits: QueryLimits,
+  params?: readonly QueryParam[],
+) => Promise<QueryRows>;
 
 export class QueryTimeoutError extends Error {
   constructor(message = 'Query timed out') {

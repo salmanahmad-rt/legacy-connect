@@ -4,6 +4,7 @@ import {
   QueryTimeoutError,
   type QueryExecutor,
   type QueryLimits,
+  type QueryParam,
   type QueryRows,
 } from '../query/executor.js';
 import type { DbColumn, DbDatabase, DbForeignKey, DbSchema, DbTable } from '../schema/types.js';
@@ -66,17 +67,43 @@ function rowAsArray(row: unknown): unknown[] {
 }
 
 function executeOnPool(pool: mssql.ConnectionPool): QueryExecutor {
-  return (sql, limits) => streamQuery(pool, sql, limits);
+  return (sql, limits, params) => streamQuery(pool, sql, limits, params);
 }
 
 interface PoolWithRequestOptions {
   request(conf?: { requestTimeout?: number }): mssql.Request;
 }
 
+function mssqlTypeFor(
+  param: QueryParam,
+): mssql.ISqlTypeFactoryWithNoParams | mssql.ISqlTypeWithLength {
+  switch (param.type) {
+    case 'string':
+      return mssql.NVarChar(param.maxLength ?? 4000);
+    case 'int':
+      return mssql.Int;
+    case 'number':
+      return mssql.Float;
+    case 'date':
+      return mssql.Date;
+    case 'datetime':
+      return mssql.DateTime2;
+    case 'boolean':
+      return mssql.Bit;
+  }
+}
+
+function bindParams(request: mssql.Request, params: readonly QueryParam[]): void {
+  for (const param of params) {
+    request.input(param.name, mssqlTypeFor(param), param.value);
+  }
+}
+
 function streamQuery(
   pool: mssql.ConnectionPool,
   sql: string,
   limits: QueryLimits,
+  params: readonly QueryParam[] = [],
 ): Promise<QueryRows> {
   return new Promise((resolve, reject) => {
     // @types/mssql omits the per-request options overload; the driver supports it.
@@ -85,6 +112,7 @@ function streamQuery(
     });
     request.stream = true;
     request.arrayRowMode = true;
+    bindParams(request, params);
 
     const rows: unknown[][] = [];
     let columns: string[] = [];
