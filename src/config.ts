@@ -99,6 +99,199 @@ const limitsSchema = z
   })
   .optional();
 
+export const PARAM_TYPES = ['string', 'int', 'number', 'date', 'datetime', 'boolean'] as const;
+export type ParamTypeName = (typeof PARAM_TYPES)[number];
+
+const QUERY_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const PARAM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+const INT_MIN = -(2 ** 31);
+const INT_MAX = 2 ** 31 - 1;
+
+function defaultMatchesType(type: ParamTypeName, value: unknown): boolean {
+  switch (type) {
+    case 'string':
+      return typeof value === 'string';
+    case 'int':
+      return (
+        typeof value === 'number' && Number.isInteger(value) && value >= INT_MIN && value <= INT_MAX
+      );
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'date':
+      return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && isRealDate(value);
+    case 'datetime':
+      return typeof value === 'string' && isIsoDateTime(value);
+    default:
+      return false;
+  }
+}
+
+function isRealDate(ymd: string): boolean {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (y === undefined || m === undefined || d === undefined) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function isIsoDateTime(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(value)) return false;
+  if (!(value.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(value))) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms);
+}
+
+const paramSpecObjectSchema = z
+  .strictObject({
+    type: z.enum(PARAM_TYPES),
+    description: z.string().min(1).optional(),
+    default: z.unknown().optional(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+    enum: z.array(z.unknown()).optional(),
+    maxLength: z.number().int().min(1).max(4000).optional(),
+  })
+  .superRefine((spec, ctx) => {
+    const { type } = spec;
+    if (spec.min !== undefined || spec.max !== undefined) {
+      if (type !== 'int' && type !== 'number') {
+        ctx.addIssue({
+          code: 'custom',
+          path: spec.min !== undefined ? ['min'] : ['max'],
+          message: `min and max are only allowed on int and number`,
+        });
+      } else if (spec.min !== undefined && spec.max !== undefined && spec.min > spec.max) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['min'],
+          message: `min must be <= max`,
+        });
+      }
+    }
+    if (spec.maxLength !== undefined && type !== 'string') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['maxLength'],
+        message: `maxLength is only allowed on string`,
+      });
+    }
+    if (spec.enum !== undefined) {
+      if (type !== 'string' && type !== 'int' && type !== 'number') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['enum'],
+          message: `enum is only allowed on string, int and number`,
+        });
+      } else if (spec.enum.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['enum'],
+          message: `enum must be non-empty`,
+        });
+      } else {
+        for (let i = 0; i < spec.enum.length; i++) {
+          const member = spec.enum[i];
+          const ok =
+            type === 'string'
+              ? typeof member === 'string'
+              : type === 'int'
+                ? typeof member === 'number' && Number.isInteger(member)
+                : typeof member === 'number' && Number.isFinite(member);
+          if (!ok) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['enum', i],
+              message: `enum member must be a ${type}`,
+            });
+          }
+        }
+      }
+    }
+    if (spec.default !== undefined) {
+      if (!defaultMatchesType(type, spec.default)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['default'],
+          message: `default does not match type ${type}`,
+        });
+      } else {
+        if (typeof spec.default === 'number') {
+          if (spec.min !== undefined && spec.default < spec.min) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['default'],
+              message: `default is below min`,
+            });
+          }
+          if (spec.max !== undefined && spec.default > spec.max) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['default'],
+              message: `default is above max`,
+            });
+          }
+        }
+        if (spec.enum !== undefined && !spec.enum.includes(spec.default)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['default'],
+            message: `default is not in enum`,
+          });
+        }
+        if (
+          type === 'string' &&
+          typeof spec.default === 'string' &&
+          spec.default.length > (spec.maxLength ?? 4000)
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['default'],
+            message: `default exceeds maxLength`,
+          });
+        }
+      }
+    }
+  });
+
+const paramSpecSchema = z.union([z.enum(PARAM_TYPES), paramSpecObjectSchema]);
+
+const savedQuerySchema = z
+  .strictObject({
+    name: z.string().regex(QUERY_NAME_RE, {
+      error: 'must match ^[a-z][a-z0-9_]{0,63}$',
+    }),
+    description: z.string().min(1),
+    sql: z.string().min(1).max(20_000),
+    params: z.record(z.string(), paramSpecSchema).optional(),
+  })
+  .superRefine((query, ctx) => {
+    if (!query.params) return;
+    const seenLower = new Map<string, string>();
+    for (const key of Object.keys(query.params)) {
+      if (!PARAM_NAME_RE.test(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['params', key],
+          message: `parameter name must match ^[A-Za-z_][A-Za-z0-9_]{0,63}$`,
+        });
+        continue;
+      }
+      const lower = key.toLowerCase();
+      const prior = seenLower.get(lower);
+      if (prior !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['params', key],
+          message: `parameter name \`${key}\` differs only by case from \`${prior}\``,
+        });
+      } else {
+        seenLower.set(lower, key);
+      }
+    }
+  });
+
 const configSchema = z.strictObject({
   database: z.strictObject({
     engine: z.literal('sqlserver', {
@@ -109,6 +302,7 @@ const configSchema = z.strictObject({
   limits: limitsSchema,
   expose: z.array(exposeEntrySchema).min(1),
   glossary: z.record(z.string(), z.string()).default({}),
+  savedQueries: z.array(savedQuerySchema).optional(),
 });
 
 export interface ExposeEntry {
@@ -118,11 +312,30 @@ export interface ExposeEntry {
   mask?: Record<string, ColumnMask>;
 }
 
+export interface SavedQueryParamSpec {
+  type: ParamTypeName;
+  description?: string;
+  default?: string | number | boolean;
+  min?: number;
+  max?: number;
+  enum?: (string | number)[];
+  /** Present only when set in config (string params). Runtime default is 4000. */
+  maxLength?: number;
+}
+
+export interface SavedQueryConfig {
+  name: string;
+  description: string;
+  sql: string;
+  params: Record<string, SavedQueryParamSpec>;
+}
+
 export interface Config {
   database: { engine: 'sqlserver'; connectionStringEnv: string };
   limits: { timeoutSeconds: number; maxRows: number; maxResponseKb: number };
   expose: ExposeEntry[];
   glossary: Record<string, string>;
+  savedQueries: SavedQueryConfig[];
 }
 
 function normalizeMask(value: z.infer<typeof maskValueSchema>): ColumnMask {
@@ -132,6 +345,22 @@ function normalizeMask(value: z.infer<typeof maskValueSchema>): ColumnMask {
     keepFirst: value.pattern.keepFirst,
     keepLast: value.pattern.keepLast,
   };
+}
+
+function normalizeParamSpec(value: z.infer<typeof paramSpecSchema>): SavedQueryParamSpec {
+  if (typeof value === 'string') return { type: value };
+  const spec: SavedQueryParamSpec = { type: value.type };
+  if (value.description !== undefined) spec.description = value.description;
+  if (value.default !== undefined) {
+    spec.default = value.default as string | number | boolean;
+  }
+  if (value.min !== undefined) spec.min = value.min;
+  if (value.max !== undefined) spec.max = value.max;
+  if (value.enum !== undefined) {
+    spec.enum = value.enum as (string | number)[];
+  }
+  if (value.maxLength !== undefined) spec.maxLength = value.maxLength;
+  return spec;
 }
 
 function validateCrossRules(raw: z.infer<typeof configSchema>): void {
@@ -182,6 +411,21 @@ function validateCrossRules(raw: z.infer<typeof configSchema>): void {
     }
     throw new ConfigError(`glossary.${key}: keys must be Schema.Table or Schema.Table.Column`);
   }
+
+  if (raw.savedQueries) {
+    const queryNames = new Map<string, number>();
+    for (let i = 0; i < raw.savedQueries.length; i++) {
+      const q = raw.savedQueries[i];
+      if (!q) continue;
+      const prior = queryNames.get(q.name);
+      if (prior !== undefined) {
+        throw new ConfigError(
+          `savedQueries[${String(i)}].name: query name \`${q.name}\` is already used at savedQueries[${String(prior)}]`,
+        );
+      }
+      queryNames.set(q.name, i);
+    }
+  }
 }
 
 export function parseConfig(raw: unknown): Config {
@@ -214,6 +458,20 @@ export function parseConfig(raw: unknown): Config {
       return entry;
     }),
     glossary: parsed.data.glossary,
+    savedQueries: (parsed.data.savedQueries ?? []).map((q) => {
+      const params: Record<string, SavedQueryParamSpec> = {};
+      if (q.params) {
+        for (const [name, spec] of Object.entries(q.params)) {
+          params[name] = normalizeParamSpec(spec);
+        }
+      }
+      return {
+        name: q.name,
+        description: q.description,
+        sql: q.sql,
+        params,
+      };
+    }),
   };
 }
 
