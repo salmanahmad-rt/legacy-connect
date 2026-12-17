@@ -18,7 +18,7 @@ const outputSchema = {
       dataType: z.string(),
       nullable: z.boolean(),
       primaryKey: z.boolean(),
-      mask: z.enum(['last4', 'email', 'hash', 'redact']).optional(),
+      mask: z.enum(['last4', 'email', 'hash', 'redact', 'pattern']).optional(),
       description: z.string().optional(),
     }),
   ),
@@ -63,7 +63,7 @@ export function registerDescribeTable(server: McpServer, catalog: Catalog): void
           dataType: string;
           nullable: boolean;
           primaryKey: boolean;
-          mask?: 'last4' | 'email' | 'hash' | 'redact';
+          mask?: 'last4' | 'email' | 'hash' | 'redact' | 'pattern';
           description?: string;
         } = {
           name: c.name,
@@ -90,10 +90,7 @@ export function registerDescribeTable(server: McpServer, catalog: Catalog): void
       };
       if (table.description) structuredContent.description = table.description;
 
-      return toolTextResult(
-        `${table.name}: ${String(columns.length)} columns, ${String(table.relationships.length)} relationships`,
-        structuredContent,
-      );
+      return toolTextResult(structuredContent);
     },
   );
 }

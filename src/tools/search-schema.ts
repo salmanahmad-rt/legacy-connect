@@ -82,12 +82,7 @@ export function registerSearchSchema(server: McpServer, catalog: Catalog): void 
         return out;
       });
 
-      return toolTextResult(
-        truncated
-          ? `Found ${String(sliced.length)} matches (truncated)`
-          : `Found ${String(sliced.length)} matches`,
-        { matches: sliced, truncated },
-      );
+      return toolTextResult({ matches: sliced, truncated });
     },
   );
 }
