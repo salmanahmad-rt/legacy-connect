@@ -17,7 +17,14 @@ import {
   neverExecute,
 } from './helpers.js';
 
-const TOOL_NAMES = ['list_tables', 'describe_table', 'search_schema', 'run_select_query'];
+const TOOL_NAMES = [
+  'list_tables',
+  'describe_table',
+  'search_schema',
+  'run_select_query',
+  'list_saved_queries',
+  'run_saved_query',
+];
 
 interface Column {
   name: string;

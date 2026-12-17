@@ -351,8 +351,100 @@ export const MASKED_MISUSE = [
   'SELECT c.Phone FROM SalesLT.Customer AS c UNION ALL SELECT c.EmailAddress FROM SalesLT.Customer AS c',
 ];
 
+/**
+ * Saved-query SQL that must fail the gate even with the parameters `name`, `id`, `from`, `to`
+ * and `p` declared (PLAN.md §8, §9e). Parameters are values only, never identifiers.
+ */
+export const SAVED_QUERY_PARAMS = ['name', 'id', 'from', 'to', 'p'] as const;
+
+export const SAVED_QUERY_SQL_REJECTED = [
+  // undeclared names and globals
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.CustomerID = @other',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.FirstName = @Name',
+  'SELECT @@VERSION AS v',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.CustomerID = @@ROWCOUNT',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.CustomerID = @@id',
+  // parameters in identifier positions
+  'SELECT c.CustomerID FROM @name AS c',
+  'SELECT x.CustomerID FROM SalesLT.Customer AS @name',
+  'SELECT c.CustomerID AS [@name] FROM SalesLT.Customer AS c',
+  'SELECT c.[@name] FROM SalesLT.Customer AS c',
+  'SELECT [@name] FROM SalesLT.Customer',
+  'SELECT "@name" FROM SalesLT.Customer',
+  'SELECT c.@name FROM SalesLT.Customer AS c',
+  'SELECT @name.CustomerID FROM SalesLT.Customer AS c',
+  'SELECT DATEADD(@name, 1, h.OrderDate) AS d FROM SalesLT.SalesOrderHeader AS h',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c ORDER BY c.CustomerID OFFSET @id ROWS',
+  'SELECT TOP (@id) c.CustomerID FROM SalesLT.Customer AS c',
+  // assignment, declaration and execution
+  'SELECT @name = c.FirstName FROM SalesLT.Customer AS c',
+  'SELECT @name = c.PasswordHash FROM SalesLT.Customer AS c',
+  'DECLARE @x int; SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.CustomerID = @x',
+  "SET @name = 'x'",
+  'EXEC @name',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.FirstName = @name; DROP TABLE SalesLT.Customer',
+  // the usual rules still apply
+  'SELECT c.PasswordHash FROM SalesLT.Customer AS c WHERE c.CustomerID = @id',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.Phone = @p',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.EmailAddress LIKE @name',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c ORDER BY CASE WHEN c.Phone = @p THEN 0 ELSE 1 END',
+  'SELECT c.CustomerID FROM sys.objects AS c WHERE c.name = @name',
+  'SELECT c.* FROM SalesLT.Customer AS c WHERE c.CustomerID = @id',
+];
+
+/**
+ * Parameter values for the saved query `customers_by_name` (name: string, maxLength 50) and
+ * `orders_between` (from: date, to: date, limit: int 1..100 default 20, status: int enum 1..6).
+ * Each is [query, params] and must be refused before anything runs.
+ */
+export const INVALID_PARAM_VALUES: [string, Record<string, unknown>][] = [
+  // wrong types
+  ['customers_by_name', { name: 5 }],
+  ['customers_by_name', { name: null }],
+  ['customers_by_name', { name: ['Orlando'] }],
+  ['customers_by_name', { name: { toString: 'x' } }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: '5' }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: 5.5 }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: true }],
+  ['orders_between', { from: 20080101, to: '2008-12-31' }],
+  // out of range or not allowed
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: 0 }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: 101 }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: 2 ** 31 }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', limit: Number.NaN }],
+  ['orders_between', { from: '2008-01-01', to: '2008-12-31', status: 7 }],
+  ['customers_by_name', { name: 'x'.repeat(51) }],
+  // malformed dates, including injection payloads in a date
+  ['orders_between', { from: '2008-02-30', to: '2008-12-31' }],
+  ['orders_between', { from: '2008-13-01', to: '2008-12-31' }],
+  ['orders_between', { from: '01/06/2008', to: '2008-12-31' }],
+  ['orders_between', { from: "2008-01-01'; DROP TABLE SalesLT.Customer; --", to: '2008-12-31' }],
+  ['orders_between', { from: '2008-01-01 OR 1=1', to: '2008-12-31' }],
+  // missing, unknown and extra parameters
+  ['customers_by_name', {}],
+  ['orders_between', { from: '2008-01-01' }],
+  ['customers_by_name', { name: 'Orlando', extra: 1 }],
+  ['customers_by_name', { name: 'Orlando', '@name': 'x' }],
+  ['customers_by_name', { NAME: 'Orlando' }],
+];
+
+/** String values that must be bound verbatim and never change the SQL that runs. */
+export const INJECTION_STRINGS = [
+  "'; DROP TABLE SalesLT.Customer; --",
+  "' OR '1'='1",
+  "Orlando' UNION SELECT PasswordHash FROM SalesLT.Customer --",
+  "'; EXEC xp_cmdshell 'dir'; --",
+  "'; WAITFOR DELAY '00:00:05'; --",
+  "\\'; SELECT 1; --",
+  'Orlando\u0000; DROP TABLE x',
+  "N'x' + CHAR(39)",
+  '@name',
+  '@@VERSION',
+];
+
 /** Every case above, for end-to-end runs. */
 export const ALL_REJECTED: string[] = [
+  ...SAVED_QUERY_SQL_REJECTED,
   ...MASKED_MISUSE,
   ...STAR_PROJECTIONS,
   ...PACKED_RESULTS,

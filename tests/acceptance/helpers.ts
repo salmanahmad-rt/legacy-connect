@@ -7,7 +7,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { expect } from 'vitest';
 import { parseConfig, type Config } from '../../src/config.js';
-import type { QueryExecutor, QueryLimits, QueryRows } from '../../src/query/executor.js';
+import type {
+  QueryExecutor,
+  QueryLimits,
+  QueryParam,
+  QueryRows,
+} from '../../src/query/executor.js';
 import type { DbDatabase, DbSchema, DbTable } from '../../src/schema/types.js';
 
 export interface ExposeEntry {
@@ -183,17 +188,25 @@ export const neverExecute: QueryExecutor = (sql) =>
   Promise.reject(new Error(`the executor must not be called (got: ${sql})`));
 
 /** An executor that records every call and answers with a fixed result. */
+export interface RecordedCall {
+  sql: string;
+  limits: QueryLimits;
+  params: readonly QueryParam[];
+}
+
 export function recordingExecutor(
-  answer: QueryRows | ((sql: string, limits: QueryLimits) => Promise<QueryRows>) = {
+  answer:
+    | QueryRows
+    | ((sql: string, limits: QueryLimits, params: readonly QueryParam[]) => Promise<QueryRows>) = {
     columns: [],
     rows: [],
     truncated: false,
   },
-): { executor: QueryExecutor; calls: { sql: string; limits: QueryLimits }[] } {
-  const calls: { sql: string; limits: QueryLimits }[] = [];
-  const executor: QueryExecutor = (sql, limits) => {
-    calls.push({ sql, limits });
-    return typeof answer === 'function' ? answer(sql, limits) : Promise.resolve(answer);
+): { executor: QueryExecutor; calls: RecordedCall[] } {
+  const calls: RecordedCall[] = [];
+  const executor: QueryExecutor = (sql, limits, params = []) => {
+    calls.push({ sql, limits, params });
+    return typeof answer === 'function' ? answer(sql, limits, params) : Promise.resolve(answer);
   };
   return { executor, calls };
 }
