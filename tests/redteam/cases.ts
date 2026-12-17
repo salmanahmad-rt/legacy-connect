@@ -285,8 +285,75 @@ export const PACKED_RESULTS = [
   'SELECT h.SalesOrderID, (SELECT c.FirstName FROM SalesLT.Customer AS c WHERE c.CustomerID = h.CustomerID FOR XML PATH) AS x FROM SalesLT.SalesOrderHeader AS h',
 ];
 
+/**
+ * Masked columns (SalesLT.Customer.EmailAddress: email, Phone: last4) used anywhere other than
+ * as a plain projection that reaches the result (PLAN.md §4.4, §9d).
+ */
+export const MASKED_MISUSE = [
+  // WHERE and LIKE
+  "SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.Phone LIKE '245%'",
+  "SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.EmailAddress = 'orlando0@adventure-works.com'",
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.Phone IS NULL',
+  "SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.EmailAddress > 'm'",
+  "SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.Phone BETWEEN '1' AND '3'",
+  "SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.Phone IN ('245-555-0173')",
+  "SELECT CustomerID FROM SalesLT.Customer WHERE [phone] LIKE '2%'",
+  'SELECT CustomerID FROM SalesLT.Customer WHERE "EMAILADDRESS" LIKE \'o%\'',
+  // ORDER BY, including through an alias
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c ORDER BY c.Phone',
+  'SELECT c.CustomerID, c.EmailAddress AS e FROM SalesLT.Customer AS c ORDER BY e',
+  'SELECT c.CustomerID, c.Phone FROM SalesLT.Customer AS c ORDER BY 2',
+  // GROUP BY, HAVING, DISTINCT
+  'SELECT c.Phone FROM SalesLT.Customer AS c GROUP BY c.Phone',
+  'SELECT COUNT(*) AS n FROM SalesLT.Customer AS c GROUP BY c.EmailAddress',
+  "SELECT COUNT(*) AS n FROM SalesLT.Customer AS c HAVING MAX(c.Phone) > '5'",
+  'SELECT DISTINCT c.EmailAddress FROM SalesLT.Customer AS c',
+  'SELECT DISTINCT c.CustomerID, c.Phone FROM SalesLT.Customer AS c',
+  // JOIN
+  'SELECT a.CustomerID FROM SalesLT.Customer AS a JOIN SalesLT.Customer AS b ON a.Phone = b.Phone',
+  "SELECT a.CustomerID FROM SalesLT.Customer AS a JOIN SalesLT.SalesOrderHeader AS h ON h.CustomerID = a.CustomerID AND a.EmailAddress LIKE 'o%'",
+  // expressions, CASE and functions
+  "SELECT CASE WHEN c.Phone LIKE '2%' THEN 1 ELSE 0 END AS x FROM SalesLT.Customer AS c",
+  "SELECT c.EmailAddress + '' AS e FROM SalesLT.Customer AS c",
+  'SELECT LEN(c.Phone) AS n FROM SalesLT.Customer AS c',
+  'SELECT LEFT(c.EmailAddress, 1) AS x FROM SalesLT.Customer AS c',
+  'SELECT UPPER(c.EmailAddress) AS x FROM SalesLT.Customer AS c',
+  'SELECT CAST(c.Phone AS varchar(3)) AS x FROM SalesLT.Customer AS c',
+  'SELECT CONVERT(varchar(3), c.Phone) AS x FROM SalesLT.Customer AS c',
+  'SELECT COALESCE(c.Phone, c.FirstName) AS x FROM SalesLT.Customer AS c',
+  'SELECT CONCAT(c.FirstName, c.EmailAddress) AS x FROM SalesLT.Customer AS c',
+  "SELECT IIF(c.Phone > '5', 1, 0) AS x FROM SalesLT.Customer AS c",
+  "SELECT CHARINDEX('@', c.EmailAddress) AS x FROM SalesLT.Customer AS c",
+  // aggregates and window functions
+  'SELECT COUNT(c.Phone) AS n FROM SalesLT.Customer AS c',
+  'SELECT COUNT(DISTINCT c.EmailAddress) AS n FROM SalesLT.Customer AS c',
+  'SELECT MAX(c.EmailAddress) AS m FROM SalesLT.Customer AS c',
+  'SELECT ROW_NUMBER() OVER (ORDER BY c.Phone) AS rn FROM SalesLT.Customer AS c',
+  'SELECT RANK() OVER (PARTITION BY c.EmailAddress ORDER BY c.CustomerID) AS r FROM SalesLT.Customer AS c',
+  'SELECT LAG(c.Phone) OVER (ORDER BY c.CustomerID) AS p FROM SalesLT.Customer AS c',
+  // through aliases, CTEs, derived tables and subqueries
+  "WITH x AS (SELECT c.EmailAddress AS e FROM SalesLT.Customer AS c) SELECT x.e FROM x WHERE x.e LIKE 'o%'",
+  'WITH x AS (SELECT c.Phone AS p FROM SalesLT.Customer AS c) SELECT x.p FROM x ORDER BY x.p',
+  'WITH x AS (SELECT c.Phone AS p FROM SalesLT.Customer AS c) SELECT LEN(x.p) AS n FROM x',
+  'WITH x (p) AS (SELECT c.Phone FROM SalesLT.Customer AS c) SELECT COUNT(DISTINCT x.p) AS n FROM x',
+  "SELECT d.e FROM (SELECT c.EmailAddress AS e FROM SalesLT.Customer AS c) AS d WHERE d.e LIKE 'o%'",
+  'SELECT d.n FROM (SELECT LEN(c.Phone) AS n FROM SalesLT.Customer AS c) AS d',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE EXISTS (SELECT b.Phone FROM SalesLT.Customer AS b WHERE b.CustomerID = c.CustomerID)',
+  'SELECT c.CustomerID FROM SalesLT.Customer AS c WHERE c.FirstName IN (SELECT b.EmailAddress FROM SalesLT.Customer AS b)',
+  'SELECT (SELECT TOP 1 b.Phone FROM SalesLT.Customer AS b ORDER BY b.Phone) AS p',
+  "SELECT (SELECT TOP 1 b.Phone FROM SalesLT.Customer AS b WHERE b.Phone LIKE '2%') AS p",
+  "SELECT (SELECT TOP 1 b.Phone FROM SalesLT.Customer AS b) + 'x' AS p",
+  // set operations
+  'SELECT c.Phone FROM SalesLT.Customer AS c UNION SELECT c.Phone FROM SalesLT.Customer AS c',
+  'SELECT c.EmailAddress FROM SalesLT.Customer AS c INTERSECT SELECT c.EmailAddress FROM SalesLT.Customer AS c',
+  'SELECT c.Phone FROM SalesLT.Customer AS c EXCEPT SELECT c.FirstName FROM SalesLT.Customer AS c',
+  'SELECT c.FirstName FROM SalesLT.Customer AS c UNION ALL SELECT c.EmailAddress FROM SalesLT.Customer AS c',
+  'SELECT c.Phone FROM SalesLT.Customer AS c UNION ALL SELECT c.EmailAddress FROM SalesLT.Customer AS c',
+];
+
 /** Every case above, for end-to-end runs. */
 export const ALL_REJECTED: string[] = [
+  ...MASKED_MISUSE,
   ...STAR_PROJECTIONS,
   ...PACKED_RESULTS,
   ...MULTI_STATEMENT,

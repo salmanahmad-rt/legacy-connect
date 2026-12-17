@@ -15,7 +15,7 @@ interface QueryOutput {
   rows: unknown[][];
   rowCount: number;
   truncated: boolean;
-  truncatedReason?: 'max_rows' | 'max_response_size';
+  truncatedReasons: ('max_rows' | 'max_response_size')[];
 }
 
 async function setup(
@@ -75,7 +75,7 @@ describe('running an approved query', () => {
     const { client, calls } = await setup(answer, {
       limits: { timeoutSeconds: 3, maxRows: 7, maxResponseKb: 64 },
     });
-    output(await run(client, 'SELECT CustomerID FROM SalesLT.Customer'));
+    output(await run(client, 'SELECT CustomerID, FirstName FROM SalesLT.Customer'));
     expect(calls[0]?.limits).toEqual({ timeoutMs: 3_000, maxRows: 7 });
   });
 
@@ -90,6 +90,7 @@ describe('running an approved query', () => {
         ],
         rowCount: 2,
         truncated: false,
+        truncatedReasons: [],
       },
     );
   });
@@ -116,7 +117,12 @@ describe('running an approved query', () => {
       rows: [[new Date('2008-06-01T00:00:00.000Z'), Buffer.from([0x0a, 0xff]), null]],
       truncated: false,
     });
-    const out = output(await run(client, 'SELECT OrderDate FROM SalesLT.SalesOrderHeader'));
+    const out = output(
+      await run(
+        client,
+        'SELECT h.OrderDate, h.SalesOrderID, h.Status FROM SalesLT.SalesOrderHeader AS h',
+      ),
+    );
     expect(out.rows).toEqual([['2008-06-01T00:00:00.000Z', '0x0AFF', null]]);
   });
 
@@ -130,7 +136,7 @@ describe('running an approved query', () => {
     );
     const result = await run(client, 'SELECT CustomerID FROM SalesLT.Customer');
     const out = output(result);
-    expect(out).toMatchObject({ rowCount: 7, truncated: true, truncatedReason: 'max_rows' });
+    expect(out).toMatchObject({ rowCount: 7, truncated: true, truncatedReasons: ['max_rows'] });
     expect(result.content.map((c) => c.text ?? '').join('\n')).toMatch(/7/);
   });
 
@@ -144,7 +150,7 @@ describe('running an approved query', () => {
     );
     const out = output(await run(client, 'SELECT CustomerID, FirstName FROM SalesLT.Customer'));
     expect(out.truncated).toBe(true);
-    expect(out.truncatedReason).toBe('max_response_size');
+    expect(out.truncatedReasons).toEqual(['max_response_size']);
     expect(out.rowCount).toBe(out.rows.length);
     expect(out.rows.length).toBeGreaterThan(0);
     expect(out.rows.length).toBeLessThan(200);
@@ -167,12 +173,10 @@ describe('queries that never reach the database', () => {
   });
 
   it.each([
-    'SELECT EmailAddress FROM SalesLT.Customer',
-    'SELECT c.Phone FROM SalesLT.Customer AS c',
     "SELECT CustomerID FROM SalesLT.Customer WHERE EmailAddress LIKE 'a%'",
     'SELECT CustomerID FROM SalesLT.Customer ORDER BY Phone',
     'SELECT LEN(EmailAddress) AS n FROM SalesLT.Customer',
-  ])('rejects masked columns until masking is applied: %j', async (sql) => {
+  ])('rejects masked columns used outside a plain projection: %j', async (sql) => {
     const { client, calls } = await setup();
     const text = errorText(await run(client, sql));
     expect(text).toMatch(/masked/i);
