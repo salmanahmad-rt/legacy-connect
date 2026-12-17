@@ -14,9 +14,10 @@ import {
   expectRejected,
   rawConfig,
   at,
+  neverExecute,
 } from './helpers.js';
 
-const TOOL_NAMES = ['list_tables', 'describe_table', 'search_schema'];
+const TOOL_NAMES = ['list_tables', 'describe_table', 'search_schema', 'run_select_query'];
 
 interface Column {
   name: string;
@@ -43,7 +44,7 @@ interface TableDescription {
 describe('createServer catalog checks (fail closed at startup)', () => {
   function startupError(schema: DbSchema, overrides: Record<string, unknown> = {}): string {
     try {
-      createServer({ config: config(overrides), schema });
+      createServer({ config: config(overrides), schema, executor: neverExecute });
     } catch (error) {
       expect(error).toBeInstanceOf(ConfigError);
       return (error as Error).message;
@@ -86,7 +87,9 @@ describe('createServer catalog checks (fail closed at startup)', () => {
   it('matches config names to database names ignoring case', () => {
     const expose = structuredClone(rawConfig.expose);
     at(expose, 0).table = 'saleslt.CUSTOMER';
-    expect(() => createServer({ config: config({ expose }), schema: dbSchema() })).not.toThrow();
+    expect(() =>
+      createServer({ config: config({ expose }), schema: dbSchema(), executor: neverExecute }),
+    ).not.toThrow();
   });
 });
 
@@ -94,7 +97,9 @@ describe('schema tools', () => {
   let client: Client;
 
   beforeEach(async () => {
-    client = await connect(createServer({ config: config(), schema: dbSchema() }));
+    client = await connect(
+      createServer({ config: config(), schema: dbSchema(), executor: neverExecute }),
+    );
   });
   afterEach(async () => {
     await client.close();
@@ -288,7 +293,9 @@ describe('search_schema result cap', () => {
       })),
     });
     const expose = [...structuredClone(rawConfig.expose), { table: 'dbo.Wide', columns: '*' }];
-    const client = await connect(createServer({ config: config({ expose }), schema }));
+    const client = await connect(
+      createServer({ config: config({ expose }), schema, executor: neverExecute }),
+    );
     try {
       const result = await call(client, 'search_schema', { query: 'metric' });
       const content = result.structuredContent as { matches: unknown[]; truncated: boolean };

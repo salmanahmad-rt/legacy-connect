@@ -54,8 +54,6 @@ describe('queries that pass', () => {
     "SELECT COALESCE(CompanyName, FirstName) AS n, ISNULL(CompanyName, N'') AS c, IIF(CustomerID > 5, 1, 0) AS b FROM SalesLT.Customer",
     'SELECT YEAR(OrderDate) AS y, SUM(SalesOrderID) AS t, AVG(Status) AS a, MIN(OrderDate) AS f, MAX(OrderDate) AS l FROM SalesLT.SalesOrderHeader GROUP BY YEAR(OrderDate)',
     'SELECT EmailAddress, Phone FROM SalesLT.Customer',
-    'SELECT * FROM SalesLT.Customer',
-    'SELECT c.* FROM SalesLT.Customer AS c',
     'SELECT COUNT(*) AS n FROM SalesLT.Customer',
   ])('accepts %j', (sql) => {
     accepted(sql);
@@ -81,7 +79,6 @@ describe('identifier normalization', () => {
   ])('%j resolves to SalesLT.Customer.FirstName', (sql) => {
     const result = accepted(sql);
     expect({ tables: result.tables, columns: result.columns }).toEqual(FIRST_NAME);
-    expect(result.star).toBe(false);
   });
 
   it('resolves an unqualified table name in the default schema only', () => {
@@ -120,22 +117,27 @@ describe('identifier normalization', () => {
     expect(derived.columns).toEqual(['SalesLT.Customer.CompanyName']);
   });
 
-  it('flags SELECT * and lists only exposed columns for it', () => {
-    const star = accepted('SELECT * FROM SalesLT.Customer');
-    expect(star.star).toBe(true);
-    expect(star.columns).toEqual([
-      'SalesLT.Customer.CompanyName',
-      'SalesLT.Customer.CustomerID',
-      'SalesLT.Customer.EmailAddress',
-      'SalesLT.Customer.FirstName',
-      'SalesLT.Customer.Phone',
-    ]);
+  it('rejects SELECT * and t.*, listing the visible columns instead', () => {
+    for (const sql of [
+      'SELECT * FROM SalesLT.Customer',
+      'SELECT c.* FROM SalesLT.Customer AS c',
+      'WITH x AS (SELECT * FROM SalesLT.Customer) SELECT x.FirstName FROM x',
+      'SELECT c.FirstName FROM SalesLT.Customer AS c WHERE EXISTS (SELECT * FROM SalesLT.SalesOrderHeader AS h WHERE h.CustomerID = c.CustomerID)',
+    ]) {
+      const result = rejected(sql);
+      expect(result.code, sql).toBe('blocked_construct');
+      expect(result.message, sql).toContain('describe_table');
+    }
+    const result = rejected('SELECT * FROM SalesLT.Customer');
+    for (const name of ['CustomerID', 'FirstName', 'CompanyName', 'EmailAddress', 'Phone']) {
+      expect(result.message).toContain(name);
+    }
+    expect(result.message).not.toContain('PasswordHash');
+    expect(result.message).not.toContain('PasswordSalt');
+  });
 
-    expect(accepted('SELECT c.* FROM SalesLT.Customer AS c').star).toBe(true);
-    expect(
-      accepted('WITH x AS (SELECT * FROM SalesLT.Customer) SELECT FirstName FROM x').star,
-    ).toBe(true);
-    expect(accepted('SELECT COUNT(*) AS n FROM SalesLT.Customer').star).toBe(false);
+  it('still accepts COUNT(*)', () => {
+    expect(accepted('SELECT COUNT(*) AS n FROM SalesLT.Customer').columns).toEqual([]);
   });
 });
 
@@ -173,6 +175,23 @@ describe('reasons', () => {
     const result = rejected('SELECT name FROM sys.objects');
     expect(result.code).toBe('system_catalog');
     expect(result.message).toMatch(/system/i);
+  });
+
+  it('says when a column has no table in scope', () => {
+    const result = rejected('SELECT USER AS u');
+    expect(result.code).toBe('unknown_column');
+    expect(result.message).toContain('no table in scope for column `USER`');
+  });
+
+  it('blocks FOR JSON and FOR XML, which pack the result into one value', () => {
+    for (const [sql, word] of [
+      ['SELECT FirstName FROM SalesLT.Customer FOR JSON PATH', 'JSON'],
+      ['SELECT FirstName FROM SalesLT.Customer FOR XML RAW', 'XML'],
+    ] as const) {
+      const result = rejected(sql);
+      expect(result.code, sql).toBe('blocked_construct');
+      expect(result.message, sql).toContain(word);
+    }
   });
 
   it('says only one statement is allowed', () => {

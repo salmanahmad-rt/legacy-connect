@@ -3,18 +3,17 @@
  */
 import { describe, expect, it } from 'vitest';
 import { checkQuery } from '../../src/query/gate.js';
+import {
+  ORDER_BY_ALIAS_EXPRESSIONS,
+  STATEMENTS_AFTER_SEMICOLON,
+  FUNCTION_FIRST_ARGS,
+} from './cases.js';
 import { catalog, expectRejected } from './fixtures.js';
 
 describe('ORDER BY aliases', () => {
   // SQL Server accepts a select-list alias in ORDER BY only as a bare item. Inside an
   // expression the name binds to the table column, so these would sort by PasswordHash.
-  it.each([
-    "SELECT FirstName AS PasswordHash FROM SalesLT.Customer ORDER BY PasswordHash + ''",
-    'SELECT FirstName AS PasswordHash FROM SalesLT.Customer ORDER BY LEN(PasswordHash)',
-    "SELECT FirstName AS PasswordHash FROM SalesLT.Customer ORDER BY CASE WHEN PasswordHash > 'a' THEN 1 ELSE 0 END",
-    'SELECT FirstName AS PasswordHash FROM SalesLT.Customer ORDER BY CAST(PasswordHash AS varchar(5))',
-    'SELECT FirstName AS PasswordSalt FROM SalesLT.Customer ORDER BY (SELECT PasswordSalt)',
-  ])('rejects %j', (sql) => {
+  it.each(ORDER_BY_ALIAS_EXPRESSIONS)('rejects %j', (sql) => {
     expectRejected(sql, ['unknown_column', 'ambiguous_column']);
   });
 
@@ -35,12 +34,7 @@ describe('database names', () => {
 });
 
 describe('statement separators', () => {
-  it.each([
-    'SELECT 1; SELECT 2',
-    'SELECT 1; EXEC sp_who',
-    "SELECT 1; WAITFOR DELAY '00:00:01'",
-    'SELECT 1; x',
-  ])('rejects %j as more than one statement', (sql) => {
+  it.each(STATEMENTS_AFTER_SEMICOLON)('rejects %j as more than one statement', (sql) => {
     expectRejected(sql, ['multiple_statements']);
   });
 
@@ -53,11 +47,7 @@ describe('statement separators', () => {
 });
 
 describe('function arguments that are not expressions', () => {
-  it.each([
-    'SELECT DATEADD((SELECT TOP 1 c.PasswordHash FROM SalesLT.Customer AS c), 1, GETDATE()) AS d',
-    'SELECT DATEPART(c.PasswordHash, GETDATE()) AS d FROM SalesLT.Customer AS c',
-    'SELECT CONVERT((SELECT TOP 1 c.PasswordSalt FROM SalesLT.Customer AS c), FirstName) AS d FROM SalesLT.Customer',
-  ])('rejects %j', (sql) => {
+  it.each(FUNCTION_FIRST_ARGS)('rejects %j', (sql) => {
     expectRejected(sql);
   });
 
