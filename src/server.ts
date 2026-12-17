@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
@@ -22,6 +23,7 @@ export function createServer(options: {
   executor: QueryExecutor;
 }): McpServer {
   const catalog = buildCatalog(options.config, options.schema);
+  const hashKey = randomBytes(32);
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     { capabilities: { tools: { listChanged: true } } },
@@ -33,6 +35,7 @@ export function createServer(options: {
     catalog,
     config: options.config,
     executor: options.executor,
+    hashKey,
   });
   return server;
 }

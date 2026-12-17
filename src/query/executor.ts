@@ -17,3 +17,13 @@ export class QueryTimeoutError extends Error {
     this.name = 'QueryTimeoutError';
   }
 }
+
+export class QueryFailedError extends Error {
+  constructor(
+    message: string,
+    readonly number: number | null,
+  ) {
+    super(message);
+    this.name = 'QueryFailedError';
+  }
+}
