@@ -89,8 +89,15 @@ export type GateResult =
       tables: string[];
       columns: string[];
       output: { name: string; masked: string | null }[];
+      /** Declared parameter names used in the SQL, each once. */
+      params: string[];
     }
   | { ok: false; code: RejectCode; message: string };
+
+export interface CheckQueryOptions {
+  /** Declared parameter names allowed as `@name` values (case-sensitive). */
+  params?: readonly string[];
+}
 
 class GateReject extends Error {
   constructor(
@@ -159,6 +166,10 @@ interface ResolveCtx {
   tables: Set<string>;
   columns: Set<string>;
   ctes: Map<string, CteDef>;
+  /** Declared parameter names; empty when none are allowed. */
+  declaredParams: ReadonlySet<string>;
+  /** Parameter names referenced as values. */
+  usedParams: Set<string>;
 }
 
 function parseError(): GateResult {
@@ -195,9 +206,13 @@ function rejectUnparsedSetOp(sql: string, catalog: Catalog): GateResult | null {
   };
 }
 
-export function checkQuery(sql: string, catalog: Catalog): GateResult {
+export function checkQuery(sql: string, catalog: Catalog, options?: CheckQueryOptions): GateResult {
   try {
-    const lex = lexicalPrecheck(sql);
+    const declaredParams = new Set(options?.params ?? []);
+    const lex = lexicalPrecheck(
+      sql,
+      declaredParams.size > 0 ? { params: declaredParams } : undefined,
+    );
     if (lex) return lex;
 
     let ast: unknown;
@@ -256,6 +271,8 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
       tables: new Set(),
       columns: new Set(),
       ctes: new Map(),
+      declaredParams,
+      usedParams: new Set(),
     };
 
     const projected = checkSelect(stmt, ctx, []);
@@ -266,12 +283,50 @@ export function checkQuery(sql: string, catalog: Catalog): GateResult {
       tables: [...ctx.tables].sort(),
       columns: [...ctx.columns].sort(),
       output: projected.map((p) => ({ name: p.name, masked: p.masked })),
+      params: [...ctx.usedParams],
     };
   } catch (error) {
     if (error instanceof GateReject) {
       return { ok: false, code: error.code, message: error.message };
     }
     return parseError();
+  }
+}
+
+function rejectParamMisuse(detail: string): never {
+  throw new GateReject('blocked_construct', `Saved-query parameters are values only; ${detail}`);
+}
+
+/** `@name` with no table qualifier, matching a declared parameter. */
+function paramNameOfColumnRef(
+  n: Record<string, unknown>,
+  declared: ReadonlySet<string>,
+): string | null {
+  if (n.type !== 'column_ref') return null;
+  const tableQual = n.table != null && n.table !== '' ? asString(n.table) : null;
+  const schemaQual = n.schema != null && n.schema !== '' ? asString(n.schema) : null;
+  const dbQual = n.db != null && n.db !== '' ? asString(n.db) : null;
+  if (tableQual || schemaQual || dbQual) return null;
+  const colRaw = columnNameOf(n.column ?? n);
+  if (!colRaw.startsWith('@')) return null;
+  const name = colRaw.slice(1);
+  if (!declared.has(name)) return null;
+  return name;
+}
+
+function isSelectListParamAssignment(
+  expr: Record<string, unknown>,
+  declared: ReadonlySet<string>,
+): boolean {
+  if (expr.type !== 'binary_expr' || expr.operator !== '=') return false;
+  const left = expr.left;
+  if (!left || typeof left !== 'object') return false;
+  return paramNameOfColumnRef(left as Record<string, unknown>, declared) !== null;
+}
+
+function assertNoAtInName(kind: string, name: string): void {
+  if (name.includes('@')) {
+    rejectParamMisuse(`${kind} \`${name}\` cannot contain \`@\``);
   }
 }
 
@@ -331,6 +386,10 @@ function checkSelect(
       const item = col as Record<string, unknown>;
       const expr = item.expr as Record<string, unknown> | undefined;
       const alias = aliasName(item.as);
+      if (alias) assertNoAtInName('alias', alias);
+      if (expr && isSelectListParamAssignment(expr, ctx.declaredParams)) {
+        rejectParamMisuse('select-list assignment (`SELECT @name = …`) is not allowed');
+      }
       if (expr && isStarColumn(expr)) {
         const tableQual = starTableQualifier(expr);
         const targets = tableQual
@@ -532,6 +591,7 @@ function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): 
       if (expr.type === 'function') {
         checkFunction(expr, true);
         const as = aliasName(f.as) ?? 'derived';
+        assertNoAtInName('alias', as);
         const src: Source = { qualifier: as, extraQualifiers: [], columns: [] };
         if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], FORBID_MASKED);
         sources.push(src);
@@ -544,6 +604,7 @@ function buildFromSources(from: unknown, ctx: ResolveCtx, enclosing: Source[]): 
         if (!as) {
           throw new GateReject('parse_error', 'Derived tables must have an alias');
         }
+        assertNoAtInName('alias', as);
         const src: Source = { qualifier: as, extraQualifiers: [], columns: projected };
         if (f.on) walkExpr(f.on, ctx, [...enclosing, ...sources, src], FORBID_MASKED);
         sources.push(src);
@@ -566,6 +627,14 @@ function resolveTableRef(f: Record<string, unknown>, ctx: ResolveCtx): Source {
   const rawTable = stripIdent(asString(f.table));
   const rawSchema = f.schema != null ? stripIdent(asString(f.schema)) : null;
   const rawDb = f.db != null ? stripIdent(asString(f.db)) : null;
+  const asEarly = aliasName(f.as);
+  if (rawTable.includes('@')) {
+    rejectParamMisuse(`\`${rawTable}\` cannot be used as a table name`);
+  }
+  if (rawSchema?.includes('@')) {
+    rejectParamMisuse(`\`${rawSchema}\` cannot be used as a schema name`);
+  }
+  if (asEarly) assertNoAtInName('alias', asEarly);
 
   // Parser puts schema in `db` for two-part names; honour `schema` when present.
   let database: string | null = null;
@@ -923,6 +992,9 @@ function isBareUnqualifiedIdent(arg: unknown): boolean {
   if (!arg || typeof arg !== 'object') return false;
   const n = arg as Record<string, unknown>;
   if (n.type !== 'column_ref') return false;
+  const col = columnNameOf(n.column ?? n);
+  // Parameters and @-names are values/variables, not date-part keywords.
+  if (col.includes('@')) return false;
   return (n.table == null || n.table === '') && n.schema == null && n.db == null;
 }
 
@@ -977,6 +1049,18 @@ function resolveColumnRef(
   const tableQual = n.table != null && n.table !== '' ? asString(n.table) : null;
   const schemaQual = n.schema != null && n.schema !== '' ? asString(n.schema) : null;
   const dbQual = n.db != null && n.db !== '' ? asString(n.db) : null;
+
+  if (tableQual?.includes('@') || schemaQual?.includes('@') || dbQual?.includes('@')) {
+    rejectParamMisuse('a parameter cannot be used as a qualifier');
+  }
+  if (colRaw.includes('@')) {
+    const param = paramNameOfColumnRef(n, ctx.declaredParams);
+    if (param !== null) {
+      ctx.usedParams.add(param);
+      return { bases: [], masked: null };
+    }
+    rejectParamMisuse(`\`${colRaw}\` is not a declared parameter value`);
+  }
 
   if (tableQual || schemaQual) {
     const qualifier = schemaQual ? `${schemaQual}.${tableQual ?? ''}` : (tableQual ?? '');
@@ -1151,7 +1235,11 @@ function functionNameParts(n: Record<string, unknown>): {
 }
 
 function defaultOutputName(expr: Record<string, unknown>): string {
-  if (expr.type === 'column_ref') return columnNameOf(expr.column);
+  if (expr.type === 'column_ref') {
+    const col = columnNameOf(expr.column);
+    // Bare `@name` as a select item still needs a stable output label.
+    return col.startsWith('@') ? col.slice(1) || 'col' : col;
+  }
   if (expr.type === 'double_quote_string') return asString(expr.value);
   return 'col';
 }

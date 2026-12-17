@@ -80,16 +80,38 @@ function rejectIdentCharset(cp: number, ch: string): GateResult | null {
   return null;
 }
 
+function rejectAtInIdent(): GateResult {
+  return reject(
+    'blocked_construct',
+    'Parameters (`@name`) are not allowed inside bracketed or quoted identifiers',
+  );
+}
+
+function rejectAt(): GateResult {
+  return reject('blocked_construct', 'Variables and globals (`@` / `@@`) are not allowed');
+}
+
+export interface LexOptions {
+  /** Declared parameter names. When set, matching `@name` tokens are allowed. */
+  params?: ReadonlySet<string>;
+}
+
 /**
  * Layer A: scan raw SQL before parsing. Rejects encoding tricks, batch separators,
  * variables, nested/unterminated comments, and multiple statements.
+ * Declared `@name` parameters are allowed only when listed in `options.params`.
  */
-export function lexicalPrecheck(sql: string): GateResult | null {
+export function lexicalPrecheck(sql: string, options?: LexOptions): GateResult | null {
+  const declared = options?.params;
   let i = 0;
+  /** Last non-whitespace, non-comment character before the current position. */
+  let prevSignificant = '';
 
   const isIdentStart = (ch: string) =>
     (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_' || ch === '#';
   const isIdentCont = (ch: string) => isIdentStart(ch) || (ch >= '0' && ch <= '9') || ch === '$';
+  const isParamNameCont = (ch: string) =>
+    (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_';
 
   while (i < sql.length) {
     const ch = at(sql, i);
@@ -175,6 +197,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
       if (!closed) {
         return reject('blocked_construct', 'Unterminated string literal');
       }
+      prevSignificant = "'";
       continue;
     }
 
@@ -191,6 +214,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
           closed = true;
           break;
         }
+        if (at(sql, i) === '@') return rejectAtInIdent();
         const c = at(sql, i);
         const charset = rejectIdentCharset(c.charCodeAt(0), c);
         if (charset) return charset;
@@ -199,6 +223,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
       if (!closed) {
         return reject('blocked_construct', 'Unterminated bracket identifier');
       }
+      prevSignificant = ']';
       continue;
     }
 
@@ -215,6 +240,7 @@ export function lexicalPrecheck(sql: string): GateResult | null {
           closed = true;
           break;
         }
+        if (at(sql, i) === '@') return rejectAtInIdent();
         const c = at(sql, i);
         const charset = rejectIdentCharset(c.charCodeAt(0), c);
         if (charset) return charset;
@@ -223,11 +249,40 @@ export function lexicalPrecheck(sql: string): GateResult | null {
       if (!closed) {
         return reject('blocked_construct', 'Unterminated quoted identifier');
       }
+      prevSignificant = '"';
       continue;
     }
 
     if (ch === '@') {
-      return reject('blocked_construct', 'Variables and globals (`@` / `@@`) are not allowed');
+      if (
+        prevSignificant === '.' ||
+        prevSignificant === '[' ||
+        prevSignificant === '"' ||
+        prevSignificant === '@'
+      ) {
+        return rejectAt();
+      }
+      if (at(sql, i + 1) === '@') {
+        return rejectAt();
+      }
+      if (!declared || declared.size === 0) {
+        return rejectAt();
+      }
+      const nameStart = i + 1;
+      let j = nameStart;
+      const first = j < sql.length ? at(sql, j) : '';
+      if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first === '_')) {
+        return rejectAt();
+      }
+      j += 1;
+      while (j < sql.length && isParamNameCont(at(sql, j))) j += 1;
+      const name = sql.slice(nameStart, j);
+      if (!declared.has(name)) {
+        return rejectAt();
+      }
+      i = j;
+      prevSignificant = '@';
+      continue;
     }
 
     if (ch === ';') {
@@ -269,9 +324,13 @@ export function lexicalPrecheck(sql: string): GateResult | null {
           );
         }
       }
+      prevSignificant = word.slice(-1) || ch;
       continue;
     }
 
+    if (!isWhitespace(ch)) {
+      prevSignificant = ch;
+    }
     i += 1;
   }
 
